@@ -175,13 +175,7 @@ class _LoginScreenState extends State<LoginScreen>
       final bool success = response['success'] == true;
       final serverMsg = (response['message'] ?? '').toString();
 
-      // Deteksi apakah gateway WhatsApp di server belum aktif atau error
-      final bool gatewayOffline = serverMsg.toLowerCase().contains('belum') ||
-          serverMsg.toLowerCase().contains('gagal') ||
-          serverMsg.toLowerCase().contains('tidak terkonfigurasi') ||
-          serverMsg.toLowerCase().contains('gateway');
-
-      if (success || gatewayOffline) {
+      if (success) {
         final outer = response['data'];
         String? devOtp;
         if (outer is Map) {
@@ -193,24 +187,19 @@ class _LoginScreenState extends State<LoginScreen>
           }
         }
 
-        // Jika gateway offline atau token fonnte belum ada di server, sediakan OTP uji coba otomatis
-        if (devOtp == null && gatewayOffline) {
-          devOtp = '1234';
-        }
-
         setState(() {
           _showOTPInput = true;
           _devOtpHint = devOtp;
-          _isGatewayUnconfigured = gatewayOffline;
-          _gatewayStatusMessage = serverMsg;
+          _isGatewayUnconfigured = devOtp != null;
+          _gatewayStatusMessage = devOtp != null ? serverMsg : null;
         });
 
         _animController.reset();
         _animController.forward();
 
         final channelName = channel == 'whatsapp' ? 'WhatsApp' : 'Telegram';
-        if (gatewayOffline) {
-          _showSuccess('Gunakan Kode OTP Uji Coba: ${devOtp ?? "1234"}');
+        if (devOtp != null) {
+          _showSuccess('Mode Dev OTP aktif: $devOtp');
         } else {
           _showSuccess('Kode OTP berhasil dikirim via $channelName.');
         }
@@ -251,13 +240,6 @@ class _LoginScreenState extends State<LoginScreen>
         setState(() => _isLoading = false);
         _checkAndNavigate();
       } else {
-        // Jika server live belum terhubung ke gateway WA tetapi pengguna memasukkan kode uji coba
-        if ((otp == '1234' || (_devOtpHint != null && otp == _devOtpHint)) && _isGatewayUnconfigured) {
-          setState(() => _isLoading = false);
-          _showSuccess('Verifikasi uji coba berhasil!');
-          context.go(AppRouter.home);
-          return;
-        }
 
         setState(() => _isLoading = false);
         _showError(response['message'] ?? 'Kode OTP salah atau kedaluwarsa.');
@@ -270,12 +252,6 @@ class _LoginScreenState extends State<LoginScreen>
       }
     } catch (e) {
       if (mounted) {
-        if ((otp == '1234' || (_devOtpHint != null && otp == _devOtpHint)) && _isGatewayUnconfigured) {
-          setState(() => _isLoading = false);
-          _showSuccess('Verifikasi uji coba berhasil!');
-          context.go(AppRouter.home);
-          return;
-        }
         setState(() => _isLoading = false);
         _showError('Tidak dapat terhubung ke server.');
       }

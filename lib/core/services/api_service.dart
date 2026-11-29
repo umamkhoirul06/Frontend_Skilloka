@@ -189,11 +189,13 @@ class ApiService {
               'Sesi habis. Silakan login kembali.',
         };
       } else {
+        String msg = (data is Map ? data['message'] : null) ?? 'Error ${response.statusCode}';
+        if (msg == 'Server Error') {
+          msg = 'Terjadi kendala pada server (500). Silakan coba beberapa saat lagi atau hubungi admin.';
+        }
         return {
           'success': false,
-          'message':
-              data['message'] ??
-              'Error ${response.statusCode}',
+          'message': msg,
         };
       }
     } catch (e) {
