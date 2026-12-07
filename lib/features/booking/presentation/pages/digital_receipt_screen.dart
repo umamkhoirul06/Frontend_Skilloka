@@ -1,14 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:intl/intl.dart';
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/network/api_client.dart';
+
 import '../../../../core/di/injection_container.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../data/models/receipt_data.dart';
+import '../../data/services/receipt_pdf_service.dart';
+import '../../data/services/thermal_printer_service.dart';
+import '../widgets/receipt_action_sheets.dart';
 
 /// Struk Pembayaran Digital Skilloka
 /// Memiliki 2 Template:
-/// 1. Printer Kecil (Thermal Receipt POS 58mm / 80mm)
+/// 1. Printer Thermal (POS 58mm Kecil & 80mm Besar)
 /// 2. Printer Besar (Invoice Resmi A4 Standard Format)
 class DigitalReceiptScreen extends StatefulWidget {
   final String bookingId;
@@ -27,19 +31,11 @@ class DigitalReceiptScreen extends StatefulWidget {
 class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  bool _isLoading = true;
+  final _thermalService = ThermalPrinterService();
 
-  String _bookingCode = '-';
-  String _courseTitle = 'Pelatihan Vokasi';
-  String _lpkName = 'LPK Mitra Skilloka';
-  String _userName = 'Peserta Skilloka';
-  String _userPhone = '-';
-  double _price = 0;
-  double _adminFee = 5000;
-  double _totalAmount = 0;
-  String _paymentMethod = 'QRIS / Midtrans';
-  String _paidAt = '';
-  final String _scheduleDate = 'Menyesuaikan Jadwal LPK';
+  bool _isLoading = true;
+  late ReceiptData _receipt;
+  late ThermalPaperWidth _thermalPaperWidth;
 
   String get _safeBookingId =>
       widget.bookingId.replaceAll(':id', '').replaceAll(':', '');
@@ -48,9 +44,14 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    _paidAt = DateFormat('dd MMM yyyy, HH:mm', 'id_ID').format(DateTime.now());
+    _receipt = ReceiptData.initial(bookingId: widget.bookingId);
+    _thermalPaperWidth = _thermalService.savedPaperWidth;
+
     if (widget.initialData != null) {
-      _applyData(widget.initialData!);
+      _receipt = ReceiptData.fromJson(
+        widget.initialData!,
+        fallbackBookingId: widget.bookingId,
+      );
       _isLoading = false;
     } else {
       _fetchReceiptData();
@@ -63,96 +64,69 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
     super.dispose();
   }
 
-  void _applyData(Map<String, dynamic> data) {
-    final course = data['course'] ?? data['schedule'] ?? {};
-    final user = data['user'] ?? {};
-
-    final courseTitle = (course['title'] ?? course['course_title'] ?? 'Kursus Pelatihan').toString();
-    final lpkName = (course['lpk']?['name'] ?? course['lpk_name'] ?? 'LPK Mitra').toString();
-    final bookingCode = (data['code'] ?? data['booking_id'] ?? widget.bookingId).toString();
-    final userName = (user['name'] ?? data['name'] ?? 'Siswa').toString();
-    final userPhone = (user['phone'] ?? data['phone'] ?? '-').toString();
-
-    final rawPrice = double.tryParse((data['course_price'] ?? course['price'] ?? '0').toString()) ?? 0.0;
-    final rawTotal = double.tryParse((data['total_price'] ?? data['amount'] ?? rawPrice).toString()) ?? rawPrice;
-    final double adminFee = rawTotal > rawPrice ? (rawTotal - rawPrice) : 5000.0;
-
-    final payMethod = (data['payment_method'] ?? 'QRIS Midtrans').toString().toUpperCase();
-    final createdAt = data['created_at'] != null
-        ? DateFormat('dd MMM yyyy, HH:mm', 'id_ID').format(DateTime.tryParse(data['created_at'].toString()) ?? DateTime.now())
-        : _paidAt;
-
-    setState(() {
-      _courseTitle = courseTitle;
-      _lpkName = lpkName;
-      _bookingCode = bookingCode;
-      _userName = userName;
-      _userPhone = userPhone;
-      _price = rawPrice > 0 ? rawPrice : (rawTotal - adminFee);
-      _adminFee = adminFee;
-      _totalAmount = rawTotal > 0 ? rawTotal : (_price + _adminFee);
-      _paymentMethod = payMethod;
-      _paidAt = createdAt;
-      _isLoading = false;
-    });
-  }
-
   Future<void> _fetchReceiptData() async {
     try {
       final apiClient = sl<ApiClient>();
       final res = await apiClient.get('/bookings/$_safeBookingId');
+      if (!mounted) return;
       if (res.statusCode == 200) {
-        final data = res.data['data'] as Map<String, dynamic>;
-        _applyData(data);
-      } else {
+        final raw = res.data;
+        final Map<String, dynamic>? data = (raw is Map && raw['data'] is Map)
+            ? Map<String, dynamic>.from(raw['data'] as Map)
+            : (raw is Map ? Map<String, dynamic>.from(raw) : null);
+
+        if (data != null) {
+          setState(() {
+            _receipt = ReceiptData.fromJson(
+              data,
+              fallbackBookingId: widget.bookingId,
+            );
+            _isLoading = false;
+          });
+          return;
+        }
+      }
+      setState(() => _isLoading = false);
+    } catch (_) {
+      if (mounted) {
         setState(() => _isLoading = false);
       }
-    } catch (_) {
-      setState(() => _isLoading = false);
     }
   }
 
-  String _formatRupiah(double amount) {
-    return 'Rp ${NumberFormat('#,###', 'id_ID').format(amount)}';
+  ReceiptPdfFormat get _activePdfFormat {
+    if (_tabController.index == 1) return ReceiptPdfFormat.a4;
+    return _thermalPaperWidth == ThermalPaperWidth.mm58
+        ? ReceiptPdfFormat.thermal58
+        : ReceiptPdfFormat.thermal80;
   }
 
-  void _printReceipt() {
+  Future<void> _printReceipt() async {
+    if (_isLoading) return;
     HapticFeedback.lightImpact();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.print_rounded, color: Colors.white, size: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                _tabController.index == 0
-                    ? 'Menyiapkan cetak ke Printer Kasir Thermal (58/80mm)...'
-                    : 'Menyiapkan cetak Invoice Standar A4...',
-              ),
-            ),
-          ],
-        ),
-        backgroundColor: AppColors.primary,
-        behavior: SnackBarBehavior.floating,
-      ),
+    await showThermalPrintSheet(
+      context: context,
+      receipt: _receipt,
+      initialPaperWidth: _thermalPaperWidth,
+      activeTabIndex: _tabController.index,
+      onPaperWidthChanged: (width) {
+        if (mounted) {
+          setState(() => _thermalPaperWidth = width);
+        }
+      },
+      onConnectionChanged: () {
+        if (mounted) setState(() {});
+      },
     );
   }
 
-  void _shareReceipt() {
+  Future<void> _shareReceipt() async {
+    if (_isLoading) return;
     HapticFeedback.lightImpact();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Row(
-          children: [
-            Icon(Icons.share_rounded, color: Colors.white, size: 20),
-            SizedBox(width: 10),
-            Expanded(child: Text('Struk pembayaran berhasil disalin ke papan klip.')),
-          ],
-        ),
-        backgroundColor: Color(0xFF10B981),
-        behavior: SnackBarBehavior.floating,
-      ),
+    await showShareReceiptSheet(
+      context: context,
+      receipt: _receipt,
+      initialFormat: _activePdfFormat,
     );
   }
 
@@ -167,13 +141,13 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
         actions: [
           IconButton(
             icon: const Icon(Icons.share_rounded),
-            tooltip: 'Bagikan Struk',
-            onPressed: _shareReceipt,
+            tooltip: 'Bagikan PDF / Struk',
+            onPressed: _isLoading ? null : _shareReceipt,
           ),
           IconButton(
             icon: const Icon(Icons.print_rounded),
             tooltip: 'Cetak Struk',
-            onPressed: _printReceipt,
+            onPressed: _isLoading ? null : _printReceipt,
           ),
         ],
         bottom: PreferredSize(
@@ -253,7 +227,12 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
               ],
             ),
       bottomNavigationBar: Container(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          16 + MediaQuery.of(context).padding.bottom,
+        ),
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF1E293B) : Colors.white,
           border: Border(top: BorderSide(color: AppColors.outline.withValues(alpha: 0.5))),
@@ -262,9 +241,12 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
           children: [
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: _shareReceipt,
-                icon: const Icon(Icons.share_outlined, size: 18),
-                label: const Text('Bagikan'),
+                onPressed: _isLoading ? null : _shareReceipt,
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                label: const Text(
+                  'Bagikan PDF',
+                  overflow: TextOverflow.ellipsis,
+                ),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -274,9 +256,12 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
             const SizedBox(width: 12),
             Expanded(
               child: ElevatedButton.icon(
-                onPressed: _printReceipt,
+                onPressed: _isLoading ? null : _printReceipt,
                 icon: const Icon(Icons.print_rounded, size: 18),
-                label: const Text('Cetak Struk'),
+                label: const Text(
+                  'Cetak Struk',
+                  overflow: TextOverflow.ellipsis,
+                ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
@@ -293,176 +278,322 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // TEMPLATE 1: PRINTER KECIL (THERMAL RECEIPT 58mm / 80mm)
+  // TEMPLATE 1: PRINTER THERMAL (58mm KECIL / 80mm BESAR)
   // ───────────────────────────────────────────────────────────────────────────
   Widget _buildSmallThermalTemplate(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final connectedPrinter = _thermalService.connectedName;
+    final savedPrinter = _thermalService.savedPrinterName;
+    final is58 = _thermalPaperWidth == ThermalPaperWidth.mm58;
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Center(
-        child: Container(
-          width: 340, // Lebar proporsional simulasi kertas thermal roll 80mm
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(4),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.10),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Column(
-            children: [
-              // Efek robekan gerigi kertas atas
-              _buildThermalPaperTearEdge(top: true),
-
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                child: Column(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+      child: Column(
+        children: [
+          // Toolbar Ukuran Kertas (58mm Kecil vs 80mm Besar) + Status Printer
+          Container(
+            constraints: const BoxConstraints(maxWidth: 420),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E293B) : Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.outline.withValues(alpha: 0.6)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    // Header Toko / Skilloka
-                    const Text(
-                      'SKILLOKA INDONESIA',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.w900,
-                        fontSize: 18,
-                        letterSpacing: 1.5,
-                        color: Colors.black87,
-                      ),
+                    Icon(
+                      connectedPrinter != null
+                          ? Icons.bluetooth_connected_rounded
+                          : Icons.print_outlined,
+                      size: 18,
+                      color: connectedPrinter != null
+                          ? AppColors.success
+                          : AppColors.primary,
                     ),
-                    const SizedBox(height: 2),
-                    const Text(
-                      'Pusat Pelatihan Vokasi Indramayu\nWebsite: skilloka.my.id',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11,
-                        color: Colors.black54,
-                        height: 1.3,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    _buildDashedLine(),
-                    const SizedBox(height: 8),
-
-                    // Metadata Transaksi
-                    _buildThermalRow('NO BUKTI', '#${_bookingCode.toUpperCase()}'),
-                    _buildThermalRow('TANGGAL', _paidAt),
-                    _buildThermalRow('KASIR/SISTEM', 'ONLINE / MIDTRANS'),
-                    _buildThermalRow('SISWA', _userName.toUpperCase()),
-                    _buildThermalRow('NO HP', _userPhone),
-                    const SizedBox(height: 8),
-                    _buildDashedLine(),
-                    const SizedBox(height: 10),
-
-                    // Rincian Item Kursus
-                    Align(
-                      alignment: Alignment.centerLeft,
+                    const SizedBox(width: 8),
+                    Expanded(
                       child: Text(
-                        _courseTitle,
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
-                          color: Colors.black87,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        'Mitra: $_lpkName',
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 11,
-                          color: Colors.black54,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    _buildThermalRow('1 x Kursus Reguler', _formatRupiah(_price)),
-                    _buildThermalRow('Biaya Platform / Admin', _formatRupiah(_adminFee)),
-                    const SizedBox(height: 8),
-                    _buildDashedLine(),
-                    const SizedBox(height: 8),
-
-                    // Total & Status
-                    _buildThermalRow(
-                      'TOTAL BAYAR',
-                      _formatRupiah(_totalAmount),
-                      isBold: true,
-                      fontSize: 15,
-                    ),
-                    _buildThermalRow('METODE', _paymentMethod),
-                    const SizedBox(height: 10),
-
-                    // Badge LUNAS
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.black87, width: 2),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: const Text(
-                        '*** L U N A S ***',
+                        connectedPrinter != null
+                            ? 'Terhubung: $connectedPrinter'
+                            : (savedPrinter != null
+                                ? 'Printer terakhir: $savedPrinter (Tap Cetak)'
+                                : 'Hubungkan ke Printer Thermal 58mm / 80mm'),
                         style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w900,
-                          fontSize: 16,
-                          letterSpacing: 2,
-                          color: Colors.black87,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: connectedPrinter != null
+                              ? AppColors.success
+                              : AppColors.textPrimaryFor(context),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _printReceipt,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 30),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: Text(
+                        connectedPrinter != null ? 'Ganti' : 'Hubungkan',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
-
-                    // QR Code Verifikasi POS
-                    QrImageView(
-                      data: 'SKILLOKA-VERIFIED:$_bookingCode:$_totalAmount',
-                      version: QrVersions.auto,
-                      size: 110,
-                      gapless: true,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'KODE REF: $_bookingCode',
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.black54,
-                        letterSpacing: 1,
-                      ),
-                    ),
-
-                    const SizedBox(height: 12),
-                    _buildDashedLine(),
-                    const SizedBox(height: 8),
-
-                    // Footer Struk Kasir
-                    const Text(
-                      'Simpan struk ini sebagai bukti pembayaran sah.\nTunjukkan ke admin LPK saat hari pelatihan.\n-- LAYANAN KONSUMEN: 0812-3456-7890 --',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 9.5,
-                        color: Colors.black54,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
                   ],
                 ),
-              ),
-
-              // Efek robekan gerigi kertas bawah
-              _buildThermalPaperTearEdge(top: false),
-            ],
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceVariantFor(context),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _PaperTogglePill(
+                          label: 'Thermal Kecil (58mm)',
+                          selected: is58,
+                          onTap: () {
+                            setState(() => _thermalPaperWidth = ThermalPaperWidth.mm58);
+                            _thermalService.savePaperWidth(ThermalPaperWidth.mm58);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: _PaperTogglePill(
+                          label: 'Thermal Besar (80mm)',
+                          selected: !is58,
+                          onTap: () {
+                            setState(() => _thermalPaperWidth = ThermalPaperWidth.mm80);
+                            _thermalService.savePaperWidth(ThermalPaperWidth.mm80);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+          const SizedBox(height: 16),
+
+          // Preview Kertas Thermal
+          Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              width: _thermalPaperWidth.previewWidth,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(4),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.10),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Column(
+                children: [
+                  _buildThermalPaperTearEdge(top: true),
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: is58 ? 14 : 20,
+                      vertical: 14,
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          'SKILLOKA INDONESIA',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.w900,
+                            fontSize: is58 ? 15.5 : 18,
+                            letterSpacing: 1.2,
+                            color: Colors.black87,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Pusat Pelatihan Vokasi Indramayu\nWebsite: skilloka.my.id',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: is58 ? 10 : 11,
+                            color: Colors.black54,
+                            height: 1.3,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _buildDashedLine(),
+                        const SizedBox(height: 8),
+
+                        _buildThermalRow(
+                          'NO BUKTI',
+                          '#${_receipt.bookingCode.toUpperCase()}',
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        _buildThermalRow(
+                          'TANGGAL',
+                          _receipt.paidAt,
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        _buildThermalRow(
+                          'KASIR/SISTEM',
+                          'ONLINE / MIDTRANS',
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        _buildThermalRow(
+                          'SISWA',
+                          _receipt.userName.toUpperCase(),
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        _buildThermalRow(
+                          'NO HP',
+                          _receipt.userPhone,
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        const SizedBox(height: 8),
+                        _buildDashedLine(),
+                        const SizedBox(height: 10),
+
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            _receipt.courseTitle,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w800,
+                              fontSize: is58 ? 12 : 13,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Mitra: ${_receipt.lpkName}',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: is58 ? 10 : 11,
+                              color: Colors.black54,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        _buildThermalRow(
+                          '1 x Kursus Reguler',
+                          ReceiptData.formatRupiah(_receipt.coursePrice),
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        if (_receipt.subscriptionFee > 0)
+                          _buildThermalRow(
+                            'Langganan Materi',
+                            ReceiptData.formatRupiah(_receipt.subscriptionFee),
+                            fontSize: is58 ? 10.5 : 11.5,
+                          ),
+                        _buildThermalRow(
+                          'Biaya Platform / Admin',
+                          ReceiptData.formatRupiah(_receipt.adminFee),
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        const SizedBox(height: 8),
+                        _buildDashedLine(),
+                        const SizedBox(height: 8),
+
+                        _buildThermalRow(
+                          'TOTAL BAYAR',
+                          ReceiptData.formatRupiah(_receipt.totalAmount),
+                          isBold: true,
+                          fontSize: is58 ? 13 : 15,
+                        ),
+                        _buildThermalRow(
+                          'METODE',
+                          _receipt.paymentMethod,
+                          fontSize: is58 ? 10.5 : 11.5,
+                        ),
+                        const SizedBox(height: 10),
+
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: Colors.black87, width: 2),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '*** L U N A S ***',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w900,
+                              fontSize: is58 ? 14 : 16,
+                              letterSpacing: 2,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+
+                        QrImageView(
+                          data: _receipt.posQrPayload,
+                          version: QrVersions.auto,
+                          size: is58 ? 96 : 110,
+                          gapless: true,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'KODE REF: ${_receipt.bookingCode}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.black54,
+                            letterSpacing: 1,
+                          ),
+                        ),
+
+                        const SizedBox(height: 12),
+                        _buildDashedLine(),
+                        const SizedBox(height: 8),
+
+                        const Text(
+                          'Simpan struk ini sebagai bukti pembayaran sah.\n'
+                          'Tunjukkan ke admin LPK saat hari pelatihan.\n'
+                          '-- LAYANAN KONSUMEN: 0812-3456-7890 --',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 9.5,
+                            color: Colors.black54,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                    ),
+                  ),
+                  _buildThermalPaperTearEdge(top: false),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -492,7 +623,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Kop Surat Resmi
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -506,11 +636,11 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                     child: const Icon(Icons.school_rounded, color: Colors.white, size: 24),
                   ),
                   const SizedBox(width: 12),
-                  Expanded(
+                  const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'SKILLOKA INDONESIA',
                           style: TextStyle(
                             fontFamily: 'Outfit',
@@ -520,8 +650,8 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                             letterSpacing: -0.3,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        const Text(
+                        SizedBox(height: 2),
+                        Text(
                           'Platform Kursus & Pelatihan Vokasi Resmi\nIndramayu, Jawa Barat • support@skilloka.my.id',
                           style: TextStyle(
                             fontSize: 10,
@@ -546,7 +676,7 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '#INV-${_bookingCode.toUpperCase()}',
+                        _receipt.invoiceCode,
                         style: const TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 10.5,
@@ -562,7 +692,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
               const Divider(color: Color(0xFFE2E8F0), thickness: 1.2),
               const SizedBox(height: 12),
 
-              // Bagian Info Tagihan & Transaksi
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -588,7 +717,7 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            _userName,
+                            _receipt.userName,
                             style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -599,13 +728,17 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'No. HP: $_userPhone',
+                            'No. HP: ${_receipt.userPhone}',
                             style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
                           ),
                           const SizedBox(height: 2),
                           const Text(
                             'Status: Terverifikasi',
-                            style: TextStyle(fontSize: 11, color: Color(0xFF10B981), fontWeight: FontWeight.w600),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFF10B981),
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ],
                       ),
@@ -626,19 +759,19 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Tgl: $_paidAt',
+                            'Tgl: ${_receipt.paidAt}',
                             style: const TextStyle(fontSize: 11, color: Color(0xFF0F172A)),
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Metode: $_paymentMethod',
+                            'Metode: ${_receipt.paymentMethod}',
                             style: const TextStyle(fontSize: 11, color: Color(0xFF0F172A)),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Jadwal: $_scheduleDate',
+                            'Jadwal: ${_receipt.scheduleDate}',
                             style: const TextStyle(fontSize: 11, color: Color(0xFF0F172A)),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -651,7 +784,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
               ),
               const SizedBox(height: 16),
 
-              // Tabel Item Pembayaran (Responsive & Non-Breaking)
               Container(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(8),
@@ -659,7 +791,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                 ),
                 child: Column(
                   children: [
-                    // Header Tabel
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       decoration: const BoxDecoration(
@@ -672,21 +803,33 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                             width: 22,
                             child: Text(
                               'NO',
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 10, color: Color(0xFF475569)),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 10,
+                                color: Color(0xFF475569),
+                              ),
                             ),
                           ),
                           Expanded(
                             flex: 5,
                             child: Text(
                               'DESKRIPSI KURSUS',
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 10, color: Color(0xFF475569)),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 10,
+                                color: Color(0xFF475569),
+                              ),
                             ),
                           ),
                           Expanded(
                             flex: 3,
                             child: Text(
                               'MITRA LPK',
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 10, color: Color(0xFF475569)),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 10,
+                                color: Color(0xFF475569),
+                              ),
                             ),
                           ),
                           Expanded(
@@ -694,14 +837,17 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                             child: Text(
                               'TOTAL',
                               textAlign: TextAlign.right,
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 10, color: Color(0xFF475569)),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 10,
+                                color: Color(0xFF475569),
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
                     const Divider(height: 1, color: Color(0xFFCBD5E1)),
-                    // Isi Baris
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                       child: Row(
@@ -709,7 +855,10 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                         children: [
                           const SizedBox(
                             width: 22,
-                            child: Text('1', style: TextStyle(fontSize: 11, color: Color(0xFF0F172A))),
+                            child: Text(
+                              '1',
+                              style: TextStyle(fontSize: 11, color: Color(0xFF0F172A)),
+                            ),
                           ),
                           Expanded(
                             flex: 5,
@@ -717,13 +866,22 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  _courseTitle,
-                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5, color: Color(0xFF0F172A)),
+                                  _receipt.courseTitle,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 11.5,
+                                    color: Color(0xFF0F172A),
+                                  ),
                                 ),
                                 const SizedBox(height: 2),
-                                const Text(
-                                  'Paket Pelatihan + Sertifikat Resmi',
-                                  style: TextStyle(fontSize: 9.5, color: Color(0xFF64748B)),
+                                Text(
+                                  _receipt.hasSubscription
+                                      ? 'Paket Pelatihan + Langganan & Sertifikat'
+                                      : 'Paket Pelatihan + Sertifikat Resmi',
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    color: Color(0xFF64748B),
+                                  ),
                                 ),
                               ],
                             ),
@@ -732,7 +890,7 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                           Expanded(
                             flex: 3,
                             child: Text(
-                              _lpkName,
+                              _receipt.lpkName,
                               style: const TextStyle(fontSize: 11, color: Color(0xFF334155)),
                             ),
                           ),
@@ -743,8 +901,12 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerRight,
                               child: Text(
-                                _formatRupiah(_price),
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: Color(0xFF0F172A)),
+                                ReceiptData.formatRupiah(_receipt.coursePrice),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  color: Color(0xFF0F172A),
+                                ),
                               ),
                             ),
                           ),
@@ -756,7 +918,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
               ),
               const SizedBox(height: 14),
 
-              // Rincian Kalkulasi Biaya (Full Width Table)
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -766,8 +927,19 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                 ),
                 child: Column(
                   children: [
-                    _buildInvoiceSummaryRow('Subtotal Biaya Kursus:', _formatRupiah(_price)),
-                    _buildInvoiceSummaryRow('Biaya Administrasi & Gateway:', _formatRupiah(_adminFee)),
+                    _buildInvoiceSummaryRow(
+                      'Subtotal Biaya Kursus:',
+                      ReceiptData.formatRupiah(_receipt.coursePrice),
+                    ),
+                    if (_receipt.subscriptionFee > 0)
+                      _buildInvoiceSummaryRow(
+                        'Fitur Langganan (Materi & Absensi):',
+                        ReceiptData.formatRupiah(_receipt.subscriptionFee),
+                      ),
+                    _buildInvoiceSummaryRow(
+                      'Biaya Administrasi & Gateway:',
+                      ReceiptData.formatRupiah(_receipt.adminFee),
+                    ),
                     _buildInvoiceSummaryRow('Pajak PPN (0%):', 'Rp 0'),
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 4),
@@ -776,14 +948,21 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'TOTAL PEMBAYARAN:',
-                          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, color: Color(0xFF0F172A)),
+                        const Expanded(
+                          child: Text(
+                            'TOTAL PEMBAYARAN:',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12.5,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
-                            _formatRupiah(_totalAmount),
+                            ReceiptData.formatRupiah(_receipt.totalAmount),
                             style: const TextStyle(
                               fontWeight: FontWeight.w900,
                               fontSize: 15,
@@ -798,7 +977,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
               ),
               const SizedBox(height: 14),
 
-              // Strip Validasi Resmi (QR Code + Segel LUNAS)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
@@ -809,7 +987,7 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                 child: Row(
                   children: [
                     QrImageView(
-                      data: 'https://skilloka.my.id/verify-invoice/$_bookingCode',
+                      data: _receipt.invoiceVerifyUrl,
                       version: QrVersions.auto,
                       size: 60,
                       gapless: true,
@@ -819,24 +997,27 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          const Row(
                             children: [
-                              const Icon(Icons.verified_rounded, color: Color(0xFF059669), size: 18),
-                              const SizedBox(width: 6),
-                              const Text(
-                                'STATUS: LUNAS',
-                                style: TextStyle(
-                                  color: Color(0xFF047857),
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 12,
-                                  letterSpacing: 0.5,
+                              Icon(Icons.verified_rounded, color: Color(0xFF059669), size: 18),
+                              SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'STATUS: LUNAS',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Color(0xFF047857),
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12,
+                                    letterSpacing: 0.5,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'KODE REF: #INV-${_bookingCode.toUpperCase()}',
+                            'KODE REF: ${_receipt.invoiceCode}',
                             style: const TextStyle(
                               fontFamily: 'monospace',
                               fontSize: 9.5,
@@ -856,14 +1037,19 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
               ),
               const SizedBox(height: 20),
 
-              // Tanda Tangan Resmi & Catatan
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   const Expanded(
                     child: Text(
-                      'Catatan:\nDokumen ini merupakan bukti pembayaran resmi yang diterbitkan secara otomatis oleh sistem Skilloka Indonesia dan sah tanpa tanda tangan basah.',
-                      style: TextStyle(fontSize: 9.5, color: Color(0xFF64748B), height: 1.35),
+                      'Catatan:\nDokumen ini merupakan bukti pembayaran resmi yang '
+                      'diterbitkan secara otomatis oleh sistem Skilloka Indonesia '
+                      'dan sah tanpa tanda tangan basah.',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: Color(0xFF64748B),
+                        height: 1.35,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 16),
@@ -883,7 +1069,11 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
                       const SizedBox(height: 3),
                       const Text(
                         'Finance & Operations Dept.',
-                        style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0F172A),
+                        ),
                       ),
                     ],
                   ),
@@ -896,29 +1086,42 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
     );
   }
 
-  // Helper row struk thermal
-  Widget _buildThermalRow(String label, String value, {bool isBold = false, double fontSize = 11.5}) {
+  Widget _buildThermalRow(
+    String label,
+    String value, {
+    bool isBold = false,
+    double fontSize = 11.5,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.5),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: fontSize,
-              fontWeight: isBold ? FontWeight.w900 : FontWeight.w500,
-              color: Colors.black87,
+          Flexible(
+            flex: 4,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: fontSize,
+                fontWeight: isBold ? FontWeight.w900 : FontWeight.w500,
+                color: Colors.black87,
+              ),
             ),
           ),
-          Text(
-            value,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: fontSize,
-              fontWeight: isBold ? FontWeight.w900 : FontWeight.w700,
-              color: Colors.black87,
+          const SizedBox(width: 8),
+          Flexible(
+            flex: 6,
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: fontSize,
+                fontWeight: isBold ? FontWeight.w900 : FontWeight.w700,
+                color: Colors.black87,
+              ),
             ),
           ),
         ],
@@ -926,21 +1129,32 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
     );
   }
 
-  // Helper baris summary invoice A4
   Widget _buildInvoiceSummaryRow(String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
-          Text(value, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF0F172A))),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF0F172A),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  // Garis strip-putus kasir
   Widget _buildDashedLine() {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -961,7 +1175,6 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
     );
   }
 
-  // Gerigi robekan kertas thermal
   Widget _buildThermalPaperTearEdge({required bool top}) {
     return SizedBox(
       height: 8,
@@ -980,6 +1193,44 @@ class _DigitalReceiptScreenState extends State<DigitalReceiptScreen>
             }),
           );
         },
+      ),
+    );
+  }
+}
+
+class _PaperTogglePill extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _PaperTogglePill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : AppColors.textSecondaryFor(context),
+          ),
+        ),
       ),
     );
   }

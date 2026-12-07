@@ -47,5 +47,9 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Aplikasi membutuhkan akses ke Face ID / Touch ID untuk memudahkan proses login.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Aplikasi membutuhkan akses Bluetooth untuk menghubungkan dan mencetak struk ke printer thermal (58mm/80mm).</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Aplikasi membutuhkan akses Bluetooth untuk menghubungkan printer thermal kasir.</string>
 </dict>
 </plist>

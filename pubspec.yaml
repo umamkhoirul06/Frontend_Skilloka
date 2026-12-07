@@ -75,6 +75,14 @@ dependencies:
   # Network & File
   http: ^1.6.0
   image_picker: ^1.0.7
+  path_provider: ^2.1.5
+
+  # Receipt PDF, Share & Thermal Printing
+  pdf: '>=3.11.0 <3.12.0'
+  printing: '>=5.13.0 <5.15.0'
+  share_plus: '>=10.1.4 <11.0.0'
+  print_bluetooth_thermal: '>=1.1.4 <1.1.8'
+  esc_pos_utils_plus: ^2.0.4
 
 dev_dependencies:
   flutter_test:
