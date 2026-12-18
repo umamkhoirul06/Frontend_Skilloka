@@ -342,7 +342,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: const Icon(Icons.verified_rounded, color: Color(0xFFF59E0B), size: 20),
                 ),
                 title: const Text('Versi Aplikasi', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                subtitle: const Text('Skilloka Mobile v4.3.0 (Official Build)', style: TextStyle(fontSize: 12)),
+                subtitle: const Text('Skilloka Mobile v4.3.1 (Official Build)', style: TextStyle(fontSize: 12)),
                 trailing: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(

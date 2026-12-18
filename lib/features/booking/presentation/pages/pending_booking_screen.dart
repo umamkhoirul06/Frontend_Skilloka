@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -9,6 +8,7 @@ import '../../../../core/theme/app_typography.dart';
 import '../../../../core/navigation/app_router.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../../core/widgets/atoms/animated_button.dart';
@@ -89,9 +89,12 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
             '/payment/create-transaction',
             data: {'order_id': widget.bookingId},
           );
-          final data = response.data as Map<String, dynamic>;
-          snapToken = data['snap_token'] as String?;
-          redirectUrl = data['redirect_url'] as String?;
+          final rawResp = response.data;
+          if (rawResp is Map) {
+            final nested = rawResp['data'] is Map ? rawResp['data'] as Map : rawResp;
+            snapToken = (nested['snap_token'] ?? rawResp['snap_token'])?.toString();
+            redirectUrl = (nested['redirect_url'] ?? rawResp['redirect_url'])?.toString();
+          }
         } catch (e) {
           debugPrint("Error fallback create-transaction: $e");
         }
@@ -164,14 +167,18 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
     try {
       final response = await sl<ApiClient>().get('/bookings/${widget.bookingId}');
 
-      if (response.statusCode == 200) {
-        final data = response.data['data'] as Map<String, dynamic>;
-        final status = (data['status'] as String? ?? 'pending').toLowerCase();
+      if (response.statusCode == 200 && response.data is Map) {
+        final rawMap = Map<String, dynamic>.from(response.data as Map);
+        final data = rawMap['data'] is Map
+            ? Map<String, dynamic>.from(rawMap['data'] as Map)
+            : rawMap;
+        final status = (data['status']?.toString() ?? 'pending').toLowerCase();
+        final payStatus = (data['payment_status']?.toString() ?? '').toLowerCase();
 
         if (!mounted) return;
 
         // Status sukses / lunas / terkonfirmasi
-        final isApproved = [
+        const approvedTokens = {
           'confirmed',
           'approved',
           'completed',
@@ -183,7 +190,9 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
           'settlement',
           'capture',
           'success',
-        ].contains(status);
+        };
+        final isApproved = approvedTokens.contains(status) ||
+            approvedTokens.contains(payStatus);
 
         // Status dibatalkan / gagal
         final isCancelled = [
@@ -203,6 +212,22 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
             _isApproved = true;
             _bookingData = data;
           });
+
+          final courseTitle = (data['course']?['title'] ??
+                  data['schedule']?['course_title'] ??
+                  'Pelatihan Skilloka')
+              .toString();
+          await NotificationService.instance.pushLocalNotification(
+            AppNotificationItem(
+              id: 'pay_${widget.bookingId}',
+              title: 'Pembayaran Terkonfirmasi',
+              body: 'Pendaftaran $courseTitle berhasil dibayar dan terverifikasi.',
+              type: 'payment',
+              createdAt: DateTime.now(),
+              route: AppRouter.bookingSuccessPath(widget.bookingId),
+            ),
+            showBanner: false,
+          );
 
           // Otomatis transisi ke halaman sukses jika pembayaran sudah terverifikasi!
           if (mounted) {

@@ -60,8 +60,12 @@ class _BookingSuccessScreenState extends State<BookingSuccessScreen>
       final apiClient = sl<ApiClient>();
       final response = await apiClient.get('/bookings/${widget.bookingId}');
 
-      if (response.statusCode == 200) {
-        final data = response.data['data'] as Map<String, dynamic>;
+      if (!mounted) return;
+      if (response.statusCode == 200 && response.data is Map) {
+        final rawResp = Map<String, dynamic>.from(response.data as Map);
+        final data = rawResp['data'] is Map
+            ? Map<String, dynamic>.from(rawResp['data'] as Map)
+            : rawResp;
 
         final courseTitle = data['course']?['title'] ??
             data['schedule']?['course_title'] ??
@@ -80,8 +84,8 @@ class _BookingSuccessScreenState extends State<BookingSuccessScreen>
                 (double.tryParse(data['subscription_fee'].toString()) ?? 0) > 0);
 
         setState(() {
-          _courseTitle = courseTitle;
-          _lpkName = lpkName;
+          _courseTitle = courseTitle.toString();
+          _lpkName = lpkName.toString();
           _bookingCode = data['code']?.toString() ?? widget.bookingId;
           _qrUrl = data['qr_code_url'] as String?;
           _courseId = courseId;
@@ -91,6 +95,7 @@ class _BookingSuccessScreenState extends State<BookingSuccessScreen>
       }
     } catch (e) {
       debugPrint("Error Fetching Booking Details: $e");
+      if (!mounted) return;
       setState(() {
         _courseTitle = 'Kursus Pilihan Anda';
         _lpkName = 'LPK Mitra';

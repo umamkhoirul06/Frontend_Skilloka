@@ -1,5 +1,6 @@
-﻿/// Splash Screen with animated logo
+/// Splash Screen with animated logo
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
@@ -93,23 +94,22 @@ class _SplashScreenState extends State<SplashScreen>
   return;
 }
 
-      // Ada token -> validasi ke server
+      // Ada token -> validasi ke server (pertahankan sesi jika offline/timeout)
       try {
         final result = await apiService.getProfile();
         if (!mounted) return;
 
-        if (result['success'] == true) {
-          // Token masih valid -> langsung Home
+        if (result['success'] == true || result['isNetworkError'] == true) {
           context.go(AppRouter.home);
-        } else {
-          // Token expired/invalid -> hapus dan ke Login
+        } else if (result['unauthorized'] == true ||
+            result['statusCode'] == 401) {
           await apiService.removeToken();
-          if (!mounted) return; // FIX: mounted check setelah async gap
+          if (!mounted) return;
           context.go(AppRouter.login);
+        } else {
+          context.go(AppRouter.home);
         }
       } catch (e) {
-        // Koneksi gagal (misal tidak ada internet) -> coba tetap masuk kalau ada token
-        // (biar bisa pakai app offline mode)
         if (!mounted) return;
         context.go(AppRouter.home);
       }
@@ -134,8 +134,8 @@ class _SplashScreenState extends State<SplashScreen>
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Tutup'),
+            onPressed: () => SystemNavigator.pop(),
+            child: const Text('Keluar'),
           ),
         ],
       ),

@@ -161,6 +161,7 @@ class _ChatbotScreenState extends State<ChatbotScreen>
           userMessage: text,
           chatHistory: history,
         );
+        if (!mounted) return;
         setState(() {
           _messages.add(_ChatMessage(
             text: fallback,

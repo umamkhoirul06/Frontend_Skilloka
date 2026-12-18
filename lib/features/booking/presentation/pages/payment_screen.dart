@@ -95,11 +95,13 @@ class _PaymentScreenState extends State<PaymentScreen>
       final response = await apiClient.get('/bookings/$_safeBookingId');
       final data = response.data['data'];
 
+      if (!mounted) return;
       setState(() {
         _qrCodeUrl = data['qr_code_url'];
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _errorMessage = 'Gagal memuat QR Code pembayaran.';
         _isLoading = false;

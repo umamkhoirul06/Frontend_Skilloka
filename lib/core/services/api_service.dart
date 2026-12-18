@@ -1,5 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:http/http.dart' as http;
@@ -347,9 +348,11 @@ class ApiService {
   try {
     final token = await getToken();
 
-    if (token == null) {
+    if (token == null || token.isEmpty) {
       return {
         'success': false,
+        'unauthorized': true,
+        'statusCode': 401,
         'message': 'Token tidak ditemukan.',
       };
     }
@@ -362,30 +365,44 @@ class ApiService {
           'Authorization': 'Bearer $token',
         },
       ),
-    );
-
-
+    ).timeout(const Duration(seconds: 12));
 
     return {
       'success': true,
       'data': response.data,
     };
   } on DioException catch (e) {
+    final statusCode = e.response?.statusCode;
     final responseData = e.response?.data;
 
     String message = 'Gagal memuat profil';
-
-    if (responseData is Map<String, dynamic>) {
-      message = responseData['message']?.toString() ?? message;
+    if (responseData is Map && responseData['message'] != null) {
+      message = responseData['message'].toString();
     }
+
+    final isNetworkError = statusCode == null ||
+        e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.sendTimeout ||
+        e.type == DioExceptionType.connectionError;
 
     return {
       'success': false,
+      'statusCode': statusCode,
+      'unauthorized': statusCode == 401,
+      'isNetworkError': isNetworkError,
       'message': message,
+    };
+  } on TimeoutException {
+    return {
+      'success': false,
+      'isNetworkError': true,
+      'message': 'Koneksi timeout.',
     };
   } catch (e) {
     return {
       'success': false,
+      'isNetworkError': true,
       'message': 'Koneksi gagal: $e',
     };
   }
@@ -428,10 +445,11 @@ class ApiService {
         'data': response.data,
       };
     } on DioException catch (e) {
+      final respData = e.response?.data;
+      final serverMsg = respData is Map ? respData['message']?.toString() : null;
       return {
         'success': false,
-        'message': e.response?.data['message'] ??
-            'Gagal memperbarui profil',
+        'message': serverMsg ?? 'Gagal memperbarui profil',
       };
     } catch (e) {
       return {
@@ -467,11 +485,11 @@ class ApiService {
         'data': response.data,
       };
     } on DioException catch (e) {
+      final respData = e.response?.data;
+      final serverMsg = respData is Map ? respData['message']?.toString() : null;
       return {
         'success': false,
-        'message':
-            e.response?.data['message'] ??
-            'Gagal mengunggah foto',
+        'message': serverMsg ?? 'Gagal mengunggah foto',
       };
     } catch (e) {
       return {
@@ -1364,6 +1382,25 @@ class ApiService {
       return _handleResponse(r);
     } catch (e) {
       return {'success': false, 'message': 'Koneksi gagal: $e'};
+    }
+  }
+
+  // ── NOTIFICATIONS ──────────────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> getNotifications() async {
+    try {
+      final r = await http
+          .get(
+            Uri.parse('$baseUrl/notifications'),
+            headers: await _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 8));
+      return _handleResponse(r);
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('getNotifications fallback: $e');
+      }
+      return {'success': false, 'message': 'Notifikasi server belum tersedia'};
     }
   }
 }

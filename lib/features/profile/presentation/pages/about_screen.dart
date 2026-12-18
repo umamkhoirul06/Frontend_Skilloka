@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_shapes.dart';
@@ -389,12 +389,9 @@ class AboutScreen extends StatelessWidget {
 
   Future<void> _launchUrl(String url) async {
     final uri = Uri.parse(url);
-
-    final result = await launchUrl(
+    await launchUrl(
       uri,
       mode: LaunchMode.externalApplication,
     );
-
-    print('RESULT = $result');
   }
 }

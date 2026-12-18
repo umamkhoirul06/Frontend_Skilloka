@@ -17,6 +17,7 @@ import '../../../../core/widgets/atoms/animated_button.dart';
 import '../../../../core/widgets/molecules/course_card.dart';
 import '../../../../core/widgets/atoms/skilloka_loader.dart';
 import '../../../../core/services/api_service.dart';
+import '../../data/course_enrollment_utils.dart';
 
 class CourseDetailScreen extends StatefulWidget {
   final String courseId;
@@ -35,6 +36,8 @@ class _CourseDetailScreenState extends State<CourseDetailScreen> {
 
   Map<String, dynamic>? courseData;
   bool isLoading = true;
+  String? _existingPendingBookingId;
+  bool _isAlreadyEnrolled = false;
 
   @override
   void initState() {
@@ -53,8 +56,37 @@ class _CourseDetailScreenState extends State<CourseDetailScreen> {
         final raw = result['data'];
         // Tangani berbagai format response Laravel
         final data = (raw is Map && raw['data'] != null) ? raw['data'] : raw;
+        bool enrolled = false;
+        String? pendingBookingId;
+
+        final token = await _api.getToken();
+        if (token != null && token.isNotEmpty) {
+          final myCoursesRes = await _api.getMyCourses();
+          if (myCoursesRes['success'] == true) {
+            final deduped = CourseEnrollmentUtils.deduplicate(
+              CourseEnrollmentUtils.extractRawList(myCoursesRes['data']),
+            );
+            for (final item in deduped) {
+              if (CourseEnrollmentUtils.extractCourseId(item) ==
+                  widget.courseId) {
+                final bucket = CourseEnrollmentUtils.classifyStatus(item);
+                if (bucket == EnrollmentBucket.ongoing ||
+                    bucket == EnrollmentBucket.completed) {
+                  enrolled = true;
+                } else if (bucket == EnrollmentBucket.upcoming) {
+                  pendingBookingId =
+                      CourseEnrollmentUtils.extractBookingId(item);
+                }
+              }
+            }
+          }
+        }
+
+        if (!mounted) return;
         setState(() {
           courseData = Map<String, dynamic>.from(data as Map);
+          _isAlreadyEnrolled = enrolled;
+          _existingPendingBookingId = pendingBookingId;
           isLoading = false;
         });
       } else {
@@ -691,10 +723,23 @@ class _CourseDetailScreenState extends State<CourseDetailScreen> {
           const SizedBox(width: 16),
           Expanded(
             child: AnimatedPrimaryButton(
-              text: 'Daftar Sekarang',
+              text: _isAlreadyEnrolled
+                  ? 'Buka Materi Kursus'
+                  : (_existingPendingBookingId != null &&
+                          _existingPendingBookingId!.isNotEmpty)
+                      ? 'Lanjutkan Pembayaran'
+                      : 'Daftar Sekarang',
               onPressed: () {
-                // ✅ FIX: Pakai bookingPath() helper, BUKAN string concatenation
-                context.push(AppRouter.bookingPath(widget.courseId));
+                if (_isAlreadyEnrolled) {
+                  context.push(AppRouter.courseContentPath(widget.courseId));
+                } else if (_existingPendingBookingId != null &&
+                    _existingPendingBookingId!.isNotEmpty) {
+                  context.push(
+                    AppRouter.pendingBookingPath(_existingPendingBookingId!),
+                  );
+                } else {
+                  context.push(AppRouter.bookingPath(widget.courseId));
+                }
               },
             ),
           ),

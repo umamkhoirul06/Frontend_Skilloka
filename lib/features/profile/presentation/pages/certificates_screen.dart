@@ -1,4 +1,6 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_shapes.dart';
 import '../../../../core/theme/app_typography.dart';
@@ -299,7 +301,7 @@ debugPrint('====================');
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
-                        onPressed: () {},
+                        onPressed: () => _shareCert(cert),
                         icon: const Icon(Icons.share_outlined, size: 16),
                         label: const Text('Bagikan'),
                         style: OutlinedButton.styleFrom(
@@ -377,15 +379,42 @@ debugPrint('====================');
     }
   }
 
-  void _downloadCert(Map<String, dynamic> cert) {
-    final title = cert['title'] ?? cert['name'] ?? 'Sertifikat';
+  Future<void> _shareCert(Map<String, dynamic> cert) async {
+    final title = (cert['title'] ?? cert['name'] ?? 'Sertifikat Skilloka').toString();
+    final lpk = (cert['lpk_name'] ?? 'LPK Skilloka').toString();
+    final certNo = (cert['certificate_number'] ?? '-').toString();
+    final rawUrl = (cert['file_url'] ?? cert['url'] ?? '').toString().trim();
+    final fullUrl = rawUrl.isNotEmpty ? ApiService.toFullUrl(rawUrl) : '';
+    final buffer = StringBuffer()
+      ..writeln('Sertifikat Kompetensi Skilloka')
+      ..writeln('Kursus: $title')
+      ..writeln('Penyelenggara: $lpk')
+      ..writeln('Nomor: $certNo');
+    if (fullUrl.isNotEmpty) {
+      buffer.writeln('Tautan: $fullUrl');
+    }
+    await Share.share(buffer.toString().trim(), subject: 'Sertifikat - $title');
+  }
+
+  Future<void> _downloadCert(Map<String, dynamic> cert) async {
+    final title = (cert['title'] ?? cert['name'] ?? 'Sertifikat').toString();
+    final rawUrl = (cert['file_url'] ?? cert['url'] ?? '').toString().trim();
+    if (rawUrl.isNotEmpty) {
+      final fullUrl = ApiService.toFullUrl(rawUrl);
+      final uri = Uri.tryParse(fullUrl);
+      if (uri != null) {
+        final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (opened) return;
+      }
+    }
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Row(children: [
-        const Icon(Icons.download_done, color: Colors.white),
+        const Icon(Icons.info_outline, color: Colors.white),
         const SizedBox(width: 12),
         Expanded(
-            child: Text('Mengunduh: $title',
-                maxLines: 1, overflow: TextOverflow.ellipsis)),
+            child: Text('File PDF "$title" belum diterbitkan oleh admin LPK.',
+                maxLines: 2, overflow: TextOverflow.ellipsis)),
       ]),
       backgroundColor: AppColors.primary,
       behavior: SnackBarBehavior.floating,

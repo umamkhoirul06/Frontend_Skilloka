@@ -40,6 +40,13 @@ SKILLOKA_FLUTTER_SPEC.md
 # Symbolication related
 app.*.symbols
 
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.docker
+!.env.production.example
+
 # Obfuscation related
 app.*.map.json
 

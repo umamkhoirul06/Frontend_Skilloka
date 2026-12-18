@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,10 +15,13 @@ import '../../../../core/widgets/organisms/filter_bottom_sheet.dart';
 import '../../../../core/widgets/skeleton/skeleton_loader.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/course_progress_service.dart';
 import '../../../../core/services/course_relevance_service.dart';
 import '../../../../core/services/location_service.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../data/repositories/home_repository.dart';
 import '../../data/models/lpk_model.dart';
+import '../../../course/data/course_enrollment_utils.dart';
 import '../../../course/data/models/course_model.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -40,6 +44,9 @@ class _HomeScreenState extends State<HomeScreen>
   UserProfilePreference? _userPreference;
   List<BannerItem> _banners = [];
   List<Map<String, dynamic>> _myActiveCourses = [];
+  Map<String, CourseProgressSnapshot> _progressSnapshots = {};
+  String? _lastActiveCourseId;
+  int _unreadNotifCount = 0;
   double? _userLat;
   double? _userLng;
   bool _isGpsActive = false;
@@ -77,6 +84,9 @@ class _HomeScreenState extends State<HomeScreen>
     );
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
     _homeRepository = HomeRepository(apiClient: sl());
+    CourseProgressService.instance.addListener(_onProgressChanged);
+    NotificationService.instance.addListener(_onNotificationsChanged);
+    NotificationService.instance.ensureInitialized();
     _loadProfile();
     _loadCategories();
     _loadData();
@@ -84,8 +94,31 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    CourseProgressService.instance.removeListener(_onProgressChanged);
+    NotificationService.instance.removeListener(_onNotificationsChanged);
     _animController.dispose();
     super.dispose();
+  }
+
+  Future<void> _onProgressChanged() async {
+    final ids = _myActiveCourses
+        .map(CourseEnrollmentUtils.extractCourseId)
+        .where((id) => id.isNotEmpty);
+    final snaps = await CourseProgressService.instance.getSnapshots(ids);
+    final lastId = await CourseProgressService.instance.getLastActiveCourseId();
+    if (mounted) {
+      setState(() {
+        _progressSnapshots = snaps;
+        _lastActiveCourseId = lastId;
+      });
+    }
+  }
+
+  void _onNotificationsChanged() {
+    final nextCount = NotificationService.instance.unreadCount;
+    if (mounted && nextCount != _unreadNotifCount) {
+      setState(() => _unreadNotifCount = nextCount);
+    }
   }
 
   Future<void> _loadCategories() async {
@@ -216,38 +249,43 @@ class _HomeScreenState extends State<HomeScreen>
         );
       }
 
-      // Ambil kursus aktif pengguna dari API (tanpa dummy)
+      // Ambil kursus aktif pengguna dari API (terdeduplikasi & tersinkron progres lokal)
       List<Map<String, dynamic>> activeCourses = [];
+      List<Map<String, dynamic>> rawAllEnrollments = [];
+      Map<String, CourseProgressSnapshot> progressSnapshots = {};
+      String? lastActiveCourseId;
+      final apiService = ApiService();
       try {
-        final apiService = ApiService();
         final myCoursesRes = await apiService.getMyCourses();
         if (myCoursesRes['success'] == true) {
-          final data = myCoursesRes['data'];
-          List<dynamic> raw = [];
-          if (data is List) {
-            raw = data;
-          } else if (data is Map) {
-            raw = data['data'] ?? data['items'] ?? [];
-          }
-          final all = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          activeCourses = all.where((e) {
-            final s = (e['status'] ?? '').toString().toLowerCase();
-            final bs = (e['booking_status'] ?? '').toString().toLowerCase();
-            return s == 'ongoing' ||
-                s == 'confirmed' ||
-                s == 'approved' ||
-                s == 'paid' ||
-                s == 'lunas' ||
-                s == 'berjalan' ||
-                s == 'active' ||
-                bs.contains('ongoing') ||
-                bs.contains('confirmed') ||
-                bs.contains('paid');
-          }).toList();
+          rawAllEnrollments =
+              CourseEnrollmentUtils.extractRawList(myCoursesRes['data']);
+          final deduped = CourseEnrollmentUtils.deduplicate(rawAllEnrollments);
+          activeCourses = deduped
+              .where((e) =>
+                  CourseEnrollmentUtils.classifyStatus(e) ==
+                  EnrollmentBucket.ongoing)
+              .toList();
+          final activeIds = activeCourses
+              .map(CourseEnrollmentUtils.extractCourseId)
+              .where((id) => id.isNotEmpty);
+          progressSnapshots =
+              await CourseProgressService.instance.getSnapshots(activeIds);
+          lastActiveCourseId =
+              await CourseProgressService.instance.getLastActiveCourseId();
         }
       } catch (e) {
         debugPrint('Error loading my active courses: $e');
       }
+
+      unawaited(
+        NotificationService.instance.syncFromServer(
+          apiService,
+          banners: bannerItems,
+          rawEnrollments:
+              rawAllEnrollments.isNotEmpty ? rawAllEnrollments : null,
+        ),
+      );
 
       if (mounted) {
         setState(() {
@@ -257,6 +295,9 @@ class _HomeScreenState extends State<HomeScreen>
           _userPreference = pref;
           _relevantCourses = scored;
           _myActiveCourses = activeCourses;
+          _progressSnapshots = progressSnapshots;
+          _lastActiveCourseId = lastActiveCourseId;
+          _unreadNotifCount = NotificationService.instance.unreadCount;
           _isLoading = false;
         });
         _animController.forward(from: 0.4);
@@ -280,6 +321,7 @@ class _HomeScreenState extends State<HomeScreen>
           _selectedCategoryName != null ? [_selectedCategoryName!] : null,
     );
 
+    if (!mounted) return;
     if (result != null) {
       setState(() {
         if (result.useGpsLocation && result.userLat != null && result.userLng != null) {
@@ -839,9 +881,13 @@ class _HomeScreenState extends State<HomeScreen>
             ),
             const SizedBox(width: 10),
             FilledButton(
-              onPressed: () {
+              onPressed: () async {
                 HapticFeedback.lightImpact();
-                context.push(AppRouter.educationOnboarding);
+                await context.push(AppRouter.educationOnboarding);
+                if (mounted) {
+                  setState(() => _isLoading = true);
+                  await _loadData();
+                }
               },
               style: FilledButton.styleFrom(
                 backgroundColor: AppColors.primary,
@@ -987,20 +1033,39 @@ class _HomeScreenState extends State<HomeScreen>
           ),
           const SizedBox(width: 6),
           // Notification button
-          Material(
-            color: Colors.white.withValues(alpha: 0.18),
-            borderRadius: BorderRadius.circular(12),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => context.push(AppRouter.notifications),
-              child: Container(
-                width: 38,
-                height: 38,
-                alignment: Alignment.center,
-                child: const Icon(Icons.notifications_outlined,
-                    color: Colors.white, size: 18),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Material(
+                color: Colors.white.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => context.push(AppRouter.notifications),
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    alignment: Alignment.center,
+                    child: const Icon(Icons.notifications_outlined,
+                        color: Colors.white, size: 18),
+                  ),
+                ),
               ),
-            ),
+              if (_unreadNotifCount > 0)
+                Positioned(
+                  right: 7,
+                  top: 7,
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 1),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -1119,19 +1184,20 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
             ),
-            Positioned(
-              right: 8,
-              top: 8,
-              child: Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEF4444),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 1),
+            if (_unreadNotifCount > 0)
+              Positioned(
+                right: 8,
+                top: 8,
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEF4444),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1),
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ],
@@ -1293,19 +1359,26 @@ class _HomeScreenState extends State<HomeScreen>
       );
     }
 
-    // KONDISI 2: Sudah Ada Kursus Aktif -> Tampilkan Progres Riil dari Server
-    final activeCourse = _myActiveCourses.first;
-    final int progressPercent =
-        (activeCourse['progress'] ?? activeCourse['progress_percentage'] ?? 0)
-            .toInt()
-            .clamp(0, 100);
-    final int completedLessons =
-        (activeCourse['completed_lessons_count'] ?? activeCourse['completed_count'] ?? 0);
-    final int totalLessons =
-        (activeCourse['total_lessons_count'] ?? activeCourse['total_count'] ?? 0);
-    final String courseTitle = activeCourse['course']?['title']?.toString() ??
-        activeCourse['title']?.toString() ??
-        'Kursus Vokasi Aktif';
+    // KONDISI 2: Sudah Ada Kursus Aktif -> Tampilkan Progres Tersinkronisasi
+    Map<String, dynamic> activeCourse = _myActiveCourses.first;
+    if (_lastActiveCourseId != null && _lastActiveCourseId!.isNotEmpty) {
+      for (final item in _myActiveCourses) {
+        if (CourseEnrollmentUtils.extractCourseId(item) == _lastActiveCourseId) {
+          activeCourse = item;
+          break;
+        }
+      }
+    }
+    final activeCourseId = CourseEnrollmentUtils.extractCourseId(activeCourse);
+    final effectiveProgress = CourseProgressService.resolveEffectiveProgress(
+      courseId: activeCourseId,
+      serverCourse: activeCourse,
+      localSnapshot: _progressSnapshots[activeCourseId],
+    );
+    final int progressPercent = effectiveProgress.percent;
+    final int completedLessons = effectiveProgress.completedCount;
+    final int totalLessons = effectiveProgress.totalCount;
+    final String courseTitle = CourseEnrollmentUtils.extractTitle(activeCourse);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -1437,16 +1510,51 @@ class _HomeScreenState extends State<HomeScreen>
             ),
             const SizedBox(height: 14),
 
-            // Bottom Action Button: "Lanjut Belajar ➔"
+            // Bottom Action Button: "Lanjut Belajar ➔" (+ shortcut Semua Kursus jika > 1 aktif)
             Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
+                if (_myActiveCourses.length > 1)
+                  InkWell(
+                    onTap: () async {
+                      HapticFeedback.lightImpact();
+                      await context.push(AppRouter.myCourses);
+                      if (mounted) _loadData();
+                    },
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        '${_myActiveCourses.length} Kursus Aktif • Lihat Semua',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  const SizedBox.shrink(),
                 Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: () {
+                    onTap: () async {
                       HapticFeedback.lightImpact();
-                      context.push(AppRouter.myCourses);
+                      if (activeCourseId.isNotEmpty) {
+                        await context
+                            .push(AppRouter.courseContentPath(activeCourseId));
+                      } else {
+                        await context.push(AppRouter.myCourses);
+                      }
+                      if (mounted) await _onProgressChanged();
                     },
                     borderRadius: BorderRadius.circular(20),
                     child: Container(
@@ -1511,56 +1619,61 @@ class _HomeScreenState extends State<HomeScreen>
         'onTap': () => _openFilter(),
       },
       {
-        'title': 'Materi',
+        'title': 'Materi\nSaya',
         'icon': Icons.play_circle_fill_rounded,
-        'badge': 'NEW',
+        'badge': _myActiveCourses.isNotEmpty
+            ? '${_myActiveCourses.length}'
+            : null,
         'badgeColor': const Color(0xFF10B981),
         'color': const Color(0xFF0284C7),
-        'onTap': () => context.push(AppRouter.myCourses),
+        'onTap': () async {
+          await context.push(AppRouter.myCourses);
+          if (mounted) _loadData();
+        },
       },
       {
-        'title': 'Diskusi',
+        'title': 'Tanya\nLoka',
         'icon': Icons.forum_rounded,
-        'badge': '8',
-        'badgeColor': const Color(0xFFEF4444),
+        'badge': 'AI',
+        'badgeColor': const Color(0xFF4F46E5),
         'color': const Color(0xFF4F46E5),
         'onTap': () => context.push(AppRouter.chatbot),
       },
       {
-        'title': 'List\nSetoran',
-        'icon': Icons.assignment_turned_in_rounded,
+        'title': 'Pesanan',
+        'icon': Icons.receipt_long_rounded,
         'badge': null,
         'badgeColor': null,
         'color': const Color(0xFF0D9488),
         'onTap': () => context.push(AppRouter.bookings),
       },
       {
-        'title': 'Remin\nToday',
-        'icon': Icons.campaign_rounded,
-        'badge': null,
-        'badgeColor': null,
+        'title': 'Notifikasi',
+        'icon': Icons.notifications_active_rounded,
+        'badge': _unreadNotifCount > 0 ? '$_unreadNotifCount' : null,
+        'badgeColor': const Color(0xFFEF4444),
         'color': const Color(0xFF0284C7),
         'onTap': () => context.push(AppRouter.notifications),
       },
       {
-        'title': 'Jadwal\nSeminar',
-        'icon': Icons.calendar_month_rounded,
+        'title': 'Sertifikat',
+        'icon': Icons.workspace_premium_rounded,
         'badge': null,
         'badgeColor': null,
-        'color': const Color(0xFF38BDF8),
-        'onTap': () => context.push(AppRouter.search),
+        'color': const Color(0xFFD97706),
+        'onTap': () => context.push(AppRouter.certificates),
       },
       {
-        'title': 'Rekapan',
-        'icon': Icons.folder_shared_rounded,
+        'title': 'Favorit',
+        'icon': Icons.favorite_rounded,
         'badge': null,
         'badgeColor': null,
-        'color': const Color(0xFF2563EB),
-        'onTap': () => context.push(AppRouter.bookings),
+        'color': const Color(0xFFE11D48),
+        'onTap': () => context.push(AppRouter.favorites),
       },
       {
-        'title': 'Lainnya',
-        'icon': Icons.apps_rounded,
+        'title': 'Cari\nKursus',
+        'icon': Icons.explore_rounded,
         'badge': null,
         'badgeColor': null,
         'color': const Color(0xFF6366F1),
@@ -1609,41 +1722,6 @@ class _HomeScreenState extends State<HomeScreen>
                 isDark: isDark,
               );
             },
-          ),
-          const SizedBox(height: 10),
-          // 3 Page Indicator dots matching reference design
-          Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 20,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF94A3B8),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(width: 5),
-                Container(
-                  width: 12,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFCBD5E1),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(width: 5),
-                Container(
-                  width: 6,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE2E8F0),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
       ),
@@ -2044,14 +2122,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  String get _greeting {
-    final hour = DateTime.now().hour;
-    if (hour < 12) return 'Selamat pagi';
-    if (hour < 15) return 'Selamat siang';
-    if (hour < 18) return 'Selamat sore';
-    return 'Selamat malam';
-  }
-
   Widget _buildSectionHeader(
     BuildContext context, {
     required String title,
@@ -2240,6 +2310,21 @@ class _HomeScreenState extends State<HomeScreen>
         itemBuilder: (context, index) {
           final course = _courses[index];
           final String imageUrl = course.firstImage;
+          double distanceKm = 0.0;
+          if (_userLat != null && _userLng != null) {
+            final lpkId = course.lpk['id']?.toString();
+            for (final lpk in _lpks) {
+              if (lpk.id == lpkId && lpk.lat != null && lpk.lng != null) {
+                distanceKm = LocationService().calculateDistanceKm(
+                  _userLat!,
+                  _userLng!,
+                  lpk.lat!,
+                  lpk.lng!,
+                );
+                break;
+              }
+            }
+          }
 
           return CourseCard(
             id: course.id.toString(),
@@ -2248,7 +2333,7 @@ class _HomeScreenState extends State<HomeScreen>
             imageUrl: imageUrl,
             rating: 0.0,
             reviewCount: 0,
-            distanceKm: 0.0,
+            distanceKm: distanceKm,
             price: course.price.toInt(),
             category: course.categoryName,
             isVerified: true,

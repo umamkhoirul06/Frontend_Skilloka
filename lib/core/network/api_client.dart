@@ -1,5 +1,6 @@
 // API Client configuration with Dio
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../error/exceptions.dart';
 import '../security/secure_storage.dart';
 
@@ -50,8 +51,8 @@ class ApiClient {
   InterceptorsWrapper _authInterceptor() {
     return InterceptorsWrapper(
       onRequest: (options, handler) async {
-        // Skip auth for public endpoints
-        if (_isPublicEndpoint(options.path)) {
+        // Skip auth for strictly public endpoints (keeps POST /courses/{id}/reviews protected)
+        if (_isPublicEndpoint(options.path, method: options.method)) {
           return handler.next(options);
         }
 
@@ -88,22 +89,25 @@ class ApiClient {
   InterceptorsWrapper _loggingInterceptor() {
     return InterceptorsWrapper(
       onRequest: (options, handler) {
-        // ignore: avoid_print
-        print('API Request: ${options.method} ${options.path}');
+        if (kDebugMode) {
+          debugPrint('API Request: ${options.method} ${options.path}');
+        }
         return handler.next(options);
       },
       onResponse: (response, handler) {
-        // ignore: avoid_print
-        print(
-          'API Response: ${response.statusCode} ${response.requestOptions.path}',
-        );
+        if (kDebugMode) {
+          debugPrint(
+            'API Response: ${response.statusCode} ${response.requestOptions.path}',
+          );
+        }
         return handler.next(response);
       },
       onError: (error, handler) {
-        // ignore: avoid_print
-        print(
-          'API Error: ${error.response?.statusCode} ${error.requestOptions.path}',
-        );
+        if (kDebugMode) {
+          debugPrint(
+            'API Error: ${error.response?.statusCode} ${error.requestOptions.path}',
+          );
+        }
         return handler.next(error);
       },
     );
@@ -144,20 +148,38 @@ class ApiClient {
             error.response!.statusCode! >= 500);
   }
 
-  bool _isPublicEndpoint(String path) {
-    const publicEndpoints = [
+  bool _isPublicEndpoint(String path, {String method = 'GET'}) {
+    final normalizedPath = path.split('?').first;
+    final upperMethod = method.toUpperCase();
+
+    const exactPublicPostOrGet = {
       '/auth/login',
       '/auth/register',
       '/auth/forgot-password',
       '/auth/request-otp',
+      '/auth/otp/request',
       '/auth/verify-otp',
-      '/courses',
-      '/lpk',
+      '/auth/otp/verify',
+      '/auth/send-otp',
+    };
+    if (exactPublicPostOrGet.contains(normalizedPath)) return true;
+
+    if (upperMethod != 'GET') return false;
+
+    const publicGetRoots = {
       '/categories',
       '/locations',
       '/banners',
-    ];
-    return publicEndpoints.any((endpoint) => path.startsWith(endpoint));
+      '/subscription/plans',
+      '/courses',
+      '/lpks',
+      '/lpk',
+    };
+    if (publicGetRoots.contains(normalizedPath)) return true;
+
+    return RegExp(r'^/courses/[^/]+(/(schedules|reviews))?$')
+            .hasMatch(normalizedPath) ||
+        RegExp(r'^/lpks?/[^/]+$').hasMatch(normalizedPath);
   }
 
   Future<bool> _refreshToken() async {

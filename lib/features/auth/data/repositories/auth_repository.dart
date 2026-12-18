@@ -1,4 +1,5 @@
-import 'dart:convert'; // Ini penting untuk mengubah teks jadi JSON
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/security/secure_storage.dart';
 
@@ -15,10 +16,9 @@ class AuthRepository {
       try {
         return jsonDecode(responseData);
       } catch (e) {
-        // Tampilkan pesan error PHP asli dari Laravel ke Terminal VS Code
-        print("\n========== ERROR DARI SERVER LARAVEL ==========");
-        print(responseData);
-        print("===============================================\n");
+        if (kDebugMode) {
+          debugPrint('Server response parse error: $e');
+        }
         throw Exception(
             "Server Backend sedang mengalami gangguan (PHP Error).");
       }

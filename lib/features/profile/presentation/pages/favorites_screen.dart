@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -104,6 +104,7 @@ class _FavoritesScreenState extends State<FavoritesScreen>
       courseId: id,
     );
 
+    if (!mounted) return;
     setState(() {
       if (type == 'course') {
         _favCourses.removeWhere((e) => e['id'].toString() == id);

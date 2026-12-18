@@ -5,10 +5,12 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/course_progress_service.dart';
 import '../../../../core/navigation/app_router.dart';
 import '../../../../core/animations/app_animations.dart';
 import '../../../../core/widgets/molecules/empty_state.dart';
 import '../../../../core/error/exceptions.dart';
+import '../../data/course_enrollment_utils.dart';
 
 /// My Courses / Kursus Saya — PRD 8.8
 /// Kategori: Akan datang | Sedang berjalan | Selesai
@@ -27,6 +29,7 @@ class _MyCourseScreenState extends State<MyCourseScreen>
   List<Map<String, dynamic>> _upcoming = [];
   List<Map<String, dynamic>> _ongoing = [];
   List<Map<String, dynamic>> _completed = [];
+  Map<String, CourseProgressSnapshot> _progressSnapshots = {};
   bool _isLoading = true;
   String? _error;
 
@@ -39,13 +42,25 @@ class _MyCourseScreenState extends State<MyCourseScreen>
         HapticFeedback.selectionClick();
       }
     });
+    CourseProgressService.instance.addListener(_onProgressUpdated);
     _loadMyCourses();
   }
 
   @override
   void dispose() {
+    CourseProgressService.instance.removeListener(_onProgressUpdated);
     _tabController.dispose();
     super.dispose();
+  }
+
+  Future<void> _onProgressUpdated() async {
+    final ids = [..._ongoing, ..._completed]
+        .map(CourseEnrollmentUtils.extractCourseId)
+        .where((id) => id.isNotEmpty);
+    final snaps = await CourseProgressService.instance.getSnapshots(ids);
+    if (mounted) {
+      setState(() => _progressSnapshots = snaps);
+    }
   }
 
   Future<void> _loadMyCourses() async {
@@ -58,68 +73,41 @@ class _MyCourseScreenState extends State<MyCourseScreen>
       final result = await _api.getMyCourses();
       if (!mounted) return;
       if (result['success'] == true) {
-        final data = result['data'];
-        List<dynamic> rawList = [];
+        final rawAll = CourseEnrollmentUtils.extractRawList(result['data']);
+        final deduped = CourseEnrollmentUtils.deduplicate(rawAll);
 
-        // Tangani berbagai format response
-        if (data is List) {
-          rawList = data;
-        } else if (data is Map) {
-          rawList = data['data'] ?? data['items'] ?? [];
+        final ongoing = <Map<String, dynamic>>[];
+        final completed = <Map<String, dynamic>>[];
+        final upcoming = <Map<String, dynamic>>[];
+
+        for (final item in deduped) {
+          switch (CourseEnrollmentUtils.classifyStatus(item)) {
+            case EnrollmentBucket.ongoing:
+              ongoing.add(item);
+              break;
+            case EnrollmentBucket.completed:
+              completed.add(item);
+              break;
+            case EnrollmentBucket.upcoming:
+              upcoming.add(item);
+              break;
+            case EnrollmentBucket.cancelled:
+              break;
+          }
         }
 
-        final all = rawList
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
+        final courseIds = [...ongoing, ...completed]
+            .map(CourseEnrollmentUtils.extractCourseId)
+            .where((id) => id.isNotEmpty);
+        final snapshots =
+            await CourseProgressService.instance.getSnapshots(courseIds);
 
         if (!mounted) return;
         setState(() {
-          _ongoing = all.where((e) {
-            final s = (e['status'] ?? '').toString().toLowerCase();
-            final bs = (e['booking_status'] ?? '').toString().toLowerCase();
-            final sb = (e['status_belajar'] ?? '').toString().toLowerCase();
-            final ps = (e['payment_status'] ?? '').toString().toLowerCase();
-            return s == 'ongoing' ||
-                s == 'confirmed' ||
-                s == 'approved' ||
-                s == 'paid' ||
-                s == 'lunas' ||
-                s == 'berjalan' ||
-                s == 'active' ||
-                bs == 'confirmed' ||
-                bs == 'approved' ||
-                bs == 'paid' ||
-                ps == 'success' ||
-                ps == 'paid' ||
-                sb == 'sedang_belajar';
-          }).toList();
-
-          _completed = all.where((e) {
-            final s = (e['status'] ?? '').toString().toLowerCase();
-            final bs = (e['booking_status'] ?? '').toString().toLowerCase();
-            final sb = (e['status_belajar'] ?? '').toString().toLowerCase();
-            return s == 'completed' || s == 'selesai' || bs.contains('completed') || sb == 'selesai_belajar';
-          }).toList();
-
-          final ongoingIds = _ongoing.map((e) => e['id']?.toString()).toSet();
-          final completedIds = _completed.map((e) => e['id']?.toString()).toSet();
-
-          _upcoming = all.where((e) {
-            final id = e['id']?.toString();
-            if (ongoingIds.contains(id) || completedIds.contains(id)) return false;
-            final s = (e['status'] ?? '').toString().toLowerCase();
-            final bs = (e['booking_status'] ?? '').toString().toLowerCase();
-            final ps = (e['payment_status'] ?? '').toString().toLowerCase();
-            if (ps == 'success' || ps == 'paid') return false;
-            return s == 'upcoming' ||
-                s == 'pending' ||
-                s == 'pending_payment' ||
-                s == 'menunggu' ||
-                bs.contains('upcoming') ||
-                bs.contains('pending') ||
-                bs.contains('menunggu');
-          }).toList();
-
+          _ongoing = ongoing;
+          _completed = completed;
+          _upcoming = upcoming;
+          _progressSnapshots = snapshots;
           _isLoading = false;
         });
       } else {
@@ -212,10 +200,16 @@ class _MyCourseScreenState extends State<MyCourseScreen>
         padding: const EdgeInsets.all(16),
         itemCount: courses.length,
         separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (context, i) => _MyCourseCard(
-          course: courses[i],
-          type: type,
-        ),
+        itemBuilder: (context, i) {
+          final courseItem = courses[i];
+          final courseId = CourseEnrollmentUtils.extractCourseId(courseItem);
+          return _MyCourseCard(
+            course: courseItem,
+            type: type,
+            progressSnapshot: _progressSnapshots[courseId],
+            onReturn: _loadMyCourses,
+          );
+        },
       ),
     );
   }
@@ -362,17 +356,20 @@ class _MyCourseScreenState extends State<MyCourseScreen>
 class _MyCourseCard extends StatelessWidget {
   final Map<String, dynamic> course;
   final String type;
+  final CourseProgressSnapshot? progressSnapshot;
+  final Future<void> Function() onReturn;
 
-  const _MyCourseCard({required this.course, required this.type});
+  const _MyCourseCard({
+    required this.course,
+    required this.type,
+    this.progressSnapshot,
+    required this.onReturn,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final title = (course['course_title'] ?? course['title'] ?? 'Kursus')
-        .toString();
-    final lpkName = (course['lpk_name'] ??
-            (course['lpk'] is Map ? course['lpk']['name'] : null) ??
-            'LPK')
-        .toString();
+    final title = CourseEnrollmentUtils.extractTitle(course);
+    final lpkName = CourseEnrollmentUtils.extractLpkName(course);
     final startDate = course['start_date']?.toString() ??
         course['schedule_start']?.toString();
     final endDate = course['end_date']?.toString() ??
@@ -395,13 +392,8 @@ class _MyCourseCard extends StatelessWidget {
           .toString();
     }
     final imageUrl = ApiService.toFullUrl(rawImg);
-    final bookingId =
-        course['booking_id']?.toString() ?? course['id']?.toString() ?? '';
-    final courseId = (course['course_id'] ??
-            course['course']?['id'] ??
-            (type != 'upcoming' ? course['id'] : null) ??
-            '')
-        .toString();
+    final bookingId = CourseEnrollmentUtils.extractBookingId(course);
+    final courseId = CourseEnrollmentUtils.extractCourseId(course);
 
     String cleanDate(String? raw) {
       if (raw == null || raw.isEmpty) return '';
@@ -468,13 +460,15 @@ class _MyCourseCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(18),
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
-          onTap: () {
+          onTap: () async {
             HapticFeedback.lightImpact();
             if ((type == 'ongoing' || type == 'completed') &&
                 courseId.isNotEmpty) {
-              context.push(AppRouter.courseContentPath(courseId));
+              await context.push(AppRouter.courseContentPath(courseId));
+              await onReturn();
             } else if (type == 'upcoming' && bookingId.isNotEmpty) {
-              context.push(AppRouter.pendingBookingPath(bookingId));
+              await context.push(AppRouter.pendingBookingPath(bookingId));
+              await onReturn();
             }
           },
           child: Padding(
@@ -488,7 +482,7 @@ class _MyCourseCard extends StatelessWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
                       child: Hero(
-                        tag: '${AppAnimations.heroTagCourse}$courseId',
+                        tag: '${AppAnimations.heroTagCourse}${courseId}_${bookingId}_$type',
                         child: imageUrl.isNotEmpty
                             ? CachedNetworkImage(
                                 imageUrl: imageUrl,
@@ -579,11 +573,12 @@ class _MyCourseCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   () {
-                    final rawProg = course['progress'];
-                    final double progressVal =
-                        (double.tryParse((rawProg ?? '0').toString()) ?? 0.0)
-                            .clamp(0.0, 100.0);
-                    final int percent = progressVal.toInt();
+                    final effective = CourseProgressService.resolveEffectiveProgress(
+                      courseId: courseId,
+                      serverCourse: course,
+                      localSnapshot: progressSnapshot,
+                    );
+                    final int percent = effective.percent;
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

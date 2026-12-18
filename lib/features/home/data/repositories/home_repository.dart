@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/api_service.dart';
 import '../models/lpk_model.dart';
@@ -41,20 +42,18 @@ class HomeRepository {
   }
 }
 
-print('========================');
-print('COURSES RAW RESPONSE:');
-print(response.data);
-print('COURSES PARSED LENGTH: ${data.length}');
-print('========================');
+      if (kDebugMode) {
+        debugPrint('COURSES PARSED LENGTH: ${data.length}');
+      }
 
-return data
-    .map((json) => CourseModel.fromJson(json))
-    .toList();
+      return data
+          .map((json) => CourseModel.fromJson(json))
+          .toList();
     } on DioException catch (e) {
-      print('DioException getCourses: ${e.message}');
+      if (kDebugMode) debugPrint('DioException getCourses: ${e.message}');
       return [];
     } catch (e) {
-      print('Exception getCourses: $e');
+      if (kDebugMode) debugPrint('Exception getCourses: $e');
       return [];
     }
   }
@@ -98,17 +97,16 @@ for (final item in data) {
   try {
     result.add(LpkModel.fromJson(item));
   } catch (e) {
-    print('ERROR PARSING LPK: $e');
-    print(item);
+    if (kDebugMode) debugPrint('ERROR PARSING LPK: $e');
   }
 }
 
 return result;
     } on DioException catch (e) {
-      print('DioException getLpks: ${e.message}');
+      if (kDebugMode) debugPrint('DioException getLpks: ${e.message}');
       return [];
     } catch (e) {
-      print('Exception getLpks: $e');
+      if (kDebugMode) debugPrint('Exception getLpks: $e');
       return [];
     }
   }
@@ -125,10 +123,6 @@ return result;
       }
 
       return data.map((item) {
-  print('====================');
-  print('BANNER RAW = ${item['image_url']}');
-  print('====================');
-
     return BannerItem(
       id: item['id']?.toString() ?? '',
       title: item['title']?.toString() ?? '',
@@ -138,7 +132,7 @@ return result;
     );
   }).toList();
     } catch (e) {
-      print('ERROR GET BANNERS: $e');
+      if (kDebugMode) debugPrint('ERROR GET BANNERS: $e');
       return [];
     }
   }

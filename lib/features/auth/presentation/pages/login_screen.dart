@@ -350,6 +350,12 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _loginWithBiometric() async {
+    final token = await _apiService.getToken();
+    if (token == null || token.isEmpty) {
+      _showError('Masuk dengan OTP terlebih dahulu untuk mengaktifkan login biometrik.');
+      return;
+    }
+
     final auth = LocalAuthentication();
     try {
       final supported =
@@ -363,9 +369,19 @@ class _LoginScreenState extends State<LoginScreen>
         options: const AuthenticationOptions(
             biometricOnly: true, stickyAuth: true),
       );
-      if (ok && mounted) context.go(AppRouter.home);
+      if (!ok || !mounted) return;
+
+      final profileRes = await _apiService.getProfile();
+      if (!mounted) return;
+      if (profileRes['unauthorized'] == true) {
+        await _apiService.removeToken();
+        _showError('Sesi akun telah berakhir. Silakan login ulang via OTP.');
+        return;
+      }
+
+      context.go(AppRouter.home);
     } catch (_) {
-      _showError('Autentikasi biometrik gagal.');
+      if (mounted) _showError('Autentikasi biometrik gagal.');
     }
   }
 
@@ -850,7 +866,7 @@ class _LoginScreenState extends State<LoginScreen>
           const SizedBox(height: 20),
 
           // Banner Bantuan OTP & Gateway Status
-          if (_devOtpHint != null || _isGatewayUnconfigured) ...[
+          if (_devOtpHint != null && _devOtpHint!.isNotEmpty) ...[
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -944,7 +960,7 @@ class _LoginScreenState extends State<LoginScreen>
                           ),
                         ),
                         child: Text(
-                          _devOtpHint ?? '1234',
+                          _devOtpHint ?? '-',
                           style: const TextStyle(
                             fontFamily: 'monospace',
                             fontWeight: FontWeight.w900,
@@ -957,7 +973,8 @@ class _LoginScreenState extends State<LoginScreen>
                       const Spacer(),
                       FilledButton.icon(
                         onPressed: () {
-                          final code = _devOtpHint ?? '1234';
+                          final code = _devOtpHint;
+                          if (code == null || code.isEmpty) return;
                           for (int i = 0; i < 4 && i < code.length; i++) {
                             _otpControllers[i].text = code[i];
                           }

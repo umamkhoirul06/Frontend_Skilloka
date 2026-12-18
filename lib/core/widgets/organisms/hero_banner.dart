@@ -7,7 +7,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../theme/theme_cubit.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../theme/app_colors.dart';
-import '../../theme/app_shapes.dart';
 import '../../theme/app_typography.dart';
 import '../../animations/app_animations.dart';
 import '../../services/api_service.dart';

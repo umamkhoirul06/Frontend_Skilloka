@@ -66,11 +66,13 @@ jobs:
       - name: Flutter Pub Get
         run: flutter pub get
 
-      # ── 6. Analisis kode (opsional, hapus jika ingin skip) ───────────
+      # ── 6. Analisis & Unit Test ────────────────────────────────────────
       - name: Flutter Analyze
         run: flutter analyze --no-fatal-infos
-        continue-on-error: true
-            
+
+      - name: Flutter Test
+        run: flutter test
+
       # ── 7. Build APK release ─────────────────────────────────────────
       - name: Build APK Release
         run: |
@@ -187,4 +189,4 @@ jobs:
             fi
           else
             echo "File APK tidak ditemukan di release-apk/"
-          fi
+          fi

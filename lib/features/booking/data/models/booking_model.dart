@@ -1,4 +1,4 @@
-﻿class ScheduleInfo {
+class ScheduleInfo {
   final String? id;
   final String? courseId;
   final String? courseTitle;
@@ -46,6 +46,7 @@ class BookingModel {
   final String id;
   final String code;
   final String status;
+  final String? paymentStatus;
   final double amount;
   final String? expiresAt;
   final String? createdAt;
@@ -55,6 +56,7 @@ class BookingModel {
     required this.id,
     required this.code,
     required this.status,
+    this.paymentStatus,
     required this.amount,
     this.expiresAt,
     this.createdAt,
@@ -62,36 +64,63 @@ class BookingModel {
   });
 
   factory BookingModel.fromJson(Map<String, dynamic> json) {
+    final rawAmount = json['amount'] ?? json['total_price'] ?? 0;
+    final parsedAmount = rawAmount is num
+        ? rawAmount.toDouble()
+        : (double.tryParse(rawAmount.toString()) ?? 0.0);
+
     return BookingModel(
       id: json['id']?.toString() ?? '',
       code: json['code']?.toString() ?? json['id']?.toString() ?? '',
-      status: json['status']?.toString() ?? 'pending',
-      amount: (json['amount'] ?? 0).toDouble(),
+      status: (json['status']?.toString() ?? 'pending').toLowerCase().trim(),
+      paymentStatus: json['payment_status']?.toString().toLowerCase().trim(),
+      amount: parsedAmount,
       expiresAt: json['expires_at']?.toString(),
       createdAt: json['created_at']?.toString(),
-      schedule: json['schedule'] != null
-          ? ScheduleInfo.fromJson(json['schedule'] as Map<String, dynamic>)
+      schedule: json['schedule'] is Map
+          ? ScheduleInfo.fromJson(Map<String, dynamic>.from(json['schedule'] as Map))
           : null,
     );
   }
 
-  bool get isPending => status == 'pending';
-  bool get isConfirmed => status == 'confirmed';
-  bool get isCompleted => status == 'completed';
-  bool get isCancelled => status == 'cancelled';
+  static const _confirmedTokens = {
+    'confirmed',
+    'approved',
+    'paid',
+    'lunas',
+    'settlement',
+    'capture',
+    'success',
+    'disetujui',
+    'dikonfirmasi',
+    'active',
+    'ongoing',
+  };
+
+  static const _cancelledTokens = {
+    'cancelled',
+    'canceled',
+    'rejected',
+    'dibatalkan',
+    'ditolak',
+    'expire',
+    'expired',
+    'deny',
+  };
+
+  bool get isCompleted => status == 'completed' || status == 'selesai';
+  bool get isCancelled => _cancelledTokens.contains(status);
+  bool get isConfirmed =>
+      !isCancelled &&
+      !isCompleted &&
+      (_confirmedTokens.contains(status) ||
+          (paymentStatus != null && _confirmedTokens.contains(paymentStatus)));
+  bool get isPending => !isCancelled && !isCompleted && !isConfirmed;
 
   String get statusLabel {
-    switch (status) {
-      case 'pending':
-        return 'Menunggu';
-      case 'confirmed':
-        return 'Dikonfirmasi';
-      case 'completed':
-        return 'Selesai';
-      case 'cancelled':
-        return 'Dibatalkan';
-      default:
-        return 'Menunggu';
-    }
+    if (isCompleted) return 'Selesai';
+    if (isCancelled) return 'Dibatalkan';
+    if (isConfirmed) return 'Dikonfirmasi';
+    return 'Menunggu';
   }
 }

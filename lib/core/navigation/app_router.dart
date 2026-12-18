@@ -1,7 +1,12 @@
 // App Router configuration using GoRouter
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+
+import '../services/api_service.dart';
+import '../services/notification_service.dart';
+import '../widgets/organisms/top_notification_banner.dart';
 
 import '../../features/splash/presentation/pages/splash_screen.dart';
 import '../../features/auth/presentation/pages/onboarding_screen.dart';
@@ -94,7 +99,7 @@ class AppRouter {
   static final GoRouter router = GoRouter(
     navigatorKey: _rootNavigatorKey,
     initialLocation: splash,
-    debugLogDiagnostics: true,
+    debugLogDiagnostics: kDebugMode,
     routes: [
       // Splash Screen
       GoRoute(path: splash, builder: (context, state) => const SplashScreen()),
@@ -495,15 +500,47 @@ class AppRouter {
 }
 
 /// Main Shell with Bottom Navigation
-class MainShell extends StatelessWidget {
+class MainShell extends StatefulWidget {
   final Widget child;
   const MainShell({super.key, required this.child});
 
   @override
+  State<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _syncNotifications();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncNotifications();
+    }
+  }
+
+  Future<void> _syncNotifications() async {
+    await NotificationService.instance.ensureInitialized();
+    await NotificationService.instance.syncFromServer(ApiService());
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: child,
-      bottomNavigationBar: const MainBottomNavigation(),
+    return TopNotificationOverlay(
+      child: Scaffold(
+        body: widget.child,
+        bottomNavigationBar: const MainBottomNavigation(),
+      ),
     );
   }
 }

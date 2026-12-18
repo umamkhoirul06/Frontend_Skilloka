@@ -1,11 +1,11 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/course_progress_service.dart';
 import '../../../../core/navigation/app_router.dart';
 import '../../../../core/widgets/molecules/empty_state.dart';
 import '../../../../core/widgets/atoms/skilloka_loader.dart';
@@ -40,44 +40,44 @@ class _CourseLearningScreenState extends State<CourseLearningScreen>
       }
     });
     _loadData();
-    _loadProgress();
-  }
-
-  Future<void> _loadProgress() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final list = prefs.getStringList('completed_modules_${widget.courseId}') ?? [];
-      if (mounted) {
-        setState(() {
-          _completedModuleIds = list.toSet();
-        });
-      }
-    } catch (_) {}
   }
 
   Future<void> _toggleModuleCompletion(String moduleId) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       HapticFeedback.mediumImpact();
-      setState(() {
-        if (_completedModuleIds.contains(moduleId)) {
-          _completedModuleIds.remove(moduleId);
-        } else {
-          _completedModuleIds.add(moduleId);
-        }
-      });
-      await prefs.setStringList(
-        'completed_modules_${widget.courseId}',
-        _completedModuleIds.toList(),
+      final nextSet = Set<String>.from(_completedModuleIds);
+      if (nextSet.contains(moduleId)) {
+        nextSet.remove(moduleId);
+      } else {
+        nextSet.add(moduleId);
+      }
+      if (mounted) {
+        setState(() => _completedModuleIds = nextSet);
+      }
+      await CourseProgressService.instance.syncFromContents(
+        courseId: widget.courseId,
+        contents: _contents,
+        completedIds: nextSet,
+        markAsLastActive: true,
       );
     } catch (_) {}
   }
 
+  int _countValidCompleted() {
+    if (_contents.isEmpty) return 0;
+    int count = 0;
+    for (int i = 0; i < _contents.length; i++) {
+      final id = CourseProgressService.resolveModuleId(_contents[i], i);
+      if (_completedModuleIds.contains(id)) count++;
+    }
+    return count;
+  }
+
   Widget _buildProgressCard() {
     final total = _contents.length;
-    final completed = _completedModuleIds.length;
+    final completed = _countValidCompleted();
     final progress = total > 0 ? (completed / total).clamp(0.0, 1.0) : 0.0;
-    final percent = (progress * 100).toInt();
+    final percent = total > 0 ? ((completed * 100) / total).round().clamp(0, 100) : 0;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -227,7 +227,23 @@ class _CourseLearningScreenState extends State<CourseLearningScreen>
             : null;
       }
 
-      setState(() => _isLoading = false);
+      final completedIds =
+          await CourseProgressService.instance.loadCompletedModuleIds(
+        widget.courseId,
+        contents: _contents,
+      );
+      await CourseProgressService.instance.syncFromContents(
+        courseId: widget.courseId,
+        contents: _contents,
+        completedIds: completedIds,
+        markAsLastActive: _contents.isNotEmpty,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _completedModuleIds = completedIds;
+        _isLoading = false;
+      });
     } catch (e) {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -345,7 +361,7 @@ class _CourseLearningScreenState extends State<CourseLearningScreen>
           final title = item['title']?.toString() ?? 'Materi ${i - 1}';
           final type = item['type']?.toString() ?? 'document';
           final isLocked = item['is_locked'] == true;
-          final moduleId = item['id']?.toString() ?? 'mod_${i - 2}';
+          final moduleId = CourseProgressService.resolveModuleId(item, i - 2);
           final isCompleted = _completedModuleIds.contains(moduleId);
 
           return Card(
@@ -736,11 +752,15 @@ class _CourseLearningScreenState extends State<CourseLearningScreen>
                       width: double.infinity,
                       child: Builder(
                         builder: (context) {
-                          final modId = item['id']?.toString() ?? '';
+                          final itemIdx = _contents.indexOf(item);
+                          final modId = CourseProgressService.resolveModuleId(
+                            item,
+                            itemIdx >= 0 ? itemIdx : 0,
+                          );
                           final isDone = _completedModuleIds.contains(modId);
                           return FilledButton.icon(
                             onPressed: () {
-                              if (modId.isNotEmpty && !isDone) {
+                              if (!isDone) {
                                 _toggleModuleCompletion(modId);
                               }
                               Navigator.pop(context);

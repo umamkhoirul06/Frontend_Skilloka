@@ -1,4 +1,5 @@
-﻿import 'package:hive_flutter/hive_flutter.dart';
+import 'package:flutter/foundation.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import '../constants/hive_constants.dart';
 import '../network/api_client.dart';
 import '../config/app_config.dart';
@@ -41,13 +42,13 @@ class SyncServiceImpl implements SyncService {
           DateTime.now().toIso8601String(),
         );
 
-        if (AppConfig.enableLogging) {
-          print('Synced ${data.length} locations');
+        if (AppConfig.enableLogging && kDebugMode) {
+          debugPrint('Synced ${data.length} locations');
         }
       }
     } catch (e) {
-      if (AppConfig.enableLogging) {
-        print('Sync Locations Failed: $e');
+      if (AppConfig.enableLogging && kDebugMode) {
+        debugPrint('Sync Locations Failed: $e');
       }
       // Depending on requirements, retry or silent fail (offline)
     }
@@ -65,13 +66,13 @@ class SyncServiceImpl implements SyncService {
           DateTime.now().toIso8601String(),
         );
 
-        if (AppConfig.enableLogging) {
-          print('Synced ${data.length} categories');
+        if (AppConfig.enableLogging && kDebugMode) {
+          debugPrint('Synced ${data.length} categories');
         }
       }
     } catch (e) {
-      if (AppConfig.enableLogging) {
-        print('Sync Categories Failed: $e');
+      if (AppConfig.enableLogging && kDebugMode) {
+        debugPrint('Sync Categories Failed: $e');
       }
     }
   }
@@ -108,11 +109,17 @@ class SyncServiceImpl implements SyncService {
     // But user requirement says 'Sync Indramayu hierarchy on first launch'.
     // Typically this runs in Splash Screen.
     try {
-      if (AppConfig.enableLogging) print('Starting initial sync...');
+      if (AppConfig.enableLogging && kDebugMode) {
+        debugPrint('Starting initial sync...');
+      }
       await Future.wait([syncLocations(), syncCategories(), syncUserProfile()]);
-      if (AppConfig.enableLogging) print('Initial sync completed.');
+      if (AppConfig.enableLogging && kDebugMode) {
+        debugPrint('Initial sync completed.');
+      }
     } catch (e) {
-      if (AppConfig.enableLogging) print('Initial sync failed: $e');
+      if (AppConfig.enableLogging && kDebugMode) {
+        debugPrint('Initial sync failed: $e');
+      }
     }
   }
 }
