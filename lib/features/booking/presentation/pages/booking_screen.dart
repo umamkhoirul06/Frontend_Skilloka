@@ -9,6 +9,7 @@ import '../../../../core/navigation/app_router.dart';
 import '../../../../core/widgets/atoms/animated_button.dart';
 import '../../../../core/widgets/atoms/input_field.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/error/exceptions.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../course/data/models/course_model.dart';
@@ -290,15 +291,18 @@ class _BookingScreenState extends State<BookingScreen> {
       }
     } catch (e) {
       debugPrint("Error Submit Booking: $e");
-      String errorMessage = 'Terjadi kesalahan sistem. Coba lagi beberapa saat.';
       if (e.toString().contains('401')) {
-        errorMessage = 'Sesi habis. Silakan login kembali.';
         _apiService.removeToken();
         if (mounted) context.go(AppRouter.login);
+        _showError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
       } else {
-        errorMessage = 'Gagal membuat pendaftaran: $e';
+        _showError(
+          AppExceptionHandler.getFriendlyMessage(
+            e,
+            fallback: 'Pendaftaran belum dapat diproses saat ini. Silakan coba lagi.',
+          ),
+        );
       }
-      _showError(errorMessage);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }

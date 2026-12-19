@@ -55,8 +55,8 @@ class LocationService {
       if (lastKnown != null) {
         return lastKnown;
       }
-      throw LocationException(
-        message: 'Gagal mendeteksi koordinat GPS saat ini: $e',
+      throw const LocationException(
+        message: 'Tidak dapat mendeteksi lokasi saat ini. Pastikan GPS aktif dan coba lagi.',
         type: LocationExceptionType.timeout,
       );
     }

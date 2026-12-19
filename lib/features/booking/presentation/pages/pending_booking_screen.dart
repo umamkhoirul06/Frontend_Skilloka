@@ -7,6 +7,7 @@ import '../../../../core/theme/app_shapes.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/navigation/app_router.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/error/exceptions.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/di/injection_container.dart';
@@ -162,10 +163,13 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
       _scheduleNextPoll(3);
     } catch (e) {
       if (!mounted) return;
-      final cleanError = e.toString().replaceFirst('Exception: ', '');
+      final friendly = AppExceptionHandler.getFriendlyMessage(
+        e,
+        fallback: 'Pembayaran belum dapat dibuka saat ini. Silakan coba beberapa saat lagi.',
+      );
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Gagal membuka pembayaran: $cleanError'),
+          content: Text(friendly),
           backgroundColor: AppColors.error,
           behavior: SnackBarBehavior.floating,
         ),
@@ -372,7 +376,12 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Gagal simulasi: $e'),
+            content: Text(
+              AppExceptionHandler.getFriendlyMessage(
+                e,
+                fallback: 'Simulasi pembayaran belum berhasil. Silakan coba lagi.',
+              ),
+            ),
             backgroundColor: AppColors.error,
             behavior: SnackBarBehavior.floating,
           ),

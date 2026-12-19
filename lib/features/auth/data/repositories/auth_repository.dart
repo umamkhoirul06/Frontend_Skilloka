@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import '../../../../core/error/exceptions.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/security/secure_storage.dart';
 
@@ -20,7 +21,7 @@ class AuthRepository {
           debugPrint('Server response parse error: $e');
         }
         throw Exception(
-            "Server Backend sedang mengalami gangguan (PHP Error).");
+            'Layanan sedang mengalami gangguan sementara. Silakan coba beberapa saat lagi.');
       }
     }
     return responseData as Map<String, dynamic>;
@@ -38,7 +39,12 @@ class AuthRepository {
       final data = _parseData(response.data);
       return data['status'] == 'success';
     } catch (e) {
-      throw Exception('Gagal mengirim OTP: $e');
+      throw Exception(
+        AppExceptionHandler.getFriendlyMessage(
+          e,
+          fallback: 'Kode OTP belum dapat dikirim saat ini. Silakan coba lagi.',
+        ),
+      );
     }
   }
 
@@ -69,7 +75,12 @@ class AuthRepository {
       }
       return false;
     } catch (e) {
-      throw Exception('Kode OTP salah atau gagal verifikasi: $e');
+      throw Exception(
+        AppExceptionHandler.getFriendlyMessage(
+          e,
+          fallback: 'Kode OTP belum sesuai atau gagal diverifikasi. Silakan coba lagi.',
+        ),
+      );
     }
   }
 }

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 /// Exception classes for error handling
 class ServerException implements Exception {
   final String message;
@@ -100,25 +103,92 @@ enum LocationExceptionType {
   unknown,
 }
 
-/// Helper untuk menghasilkan pesan error yang rapih, sopan, dan informatif bagi pengguna
+/// Helper untuk menghasilkan pesan error yang ramah, sopan, dan mudah dipahami pengguna.
 class AppExceptionHandler {
-  static String getFriendlyMessage(dynamic error) {
-    if (error is LocationException) {
-      return error.message;
+  static const String defaultFriendlyMessage =
+      'Terjadi kendala sementara. Silakan coba beberapa saat lagi.';
+  static const String networkFriendlyMessage =
+      'Tidak dapat terhubung ke internet. Periksa koneksi data atau Wi-Fi Anda lalu coba lagi.';
+  static const String serverFriendlyMessage =
+      'Layanan sedang sibuk atau dalam pemeliharaan. Silakan coba beberapa saat lagi.';
+  static const String rateLimitFriendlyMessage =
+      'Terlalu banyak permintaan dalam waktu singkat. Mohon tunggu sebentar lalu coba lagi.';
+
+  /// Mengonversi status HTTP dan pesan mentah dari server menjadi pesan ramah pengguna.
+  static String friendlyHttpMessage(
+    int? statusCode, {
+    String? rawMessage,
+    String fallback = defaultFriendlyMessage,
+  }) {
+    final raw = (rawMessage ?? '').trim();
+    final lower = raw.toLowerCase();
+
+    if (statusCode == 401) {
+      return 'Sesi login Anda telah berakhir. Silakan masuk kembali.';
     }
-    if (error is NetworkException) {
-      return 'Tidak dapat terhubung ke internet. Periksa koneksi data atau Wi-Fi Anda.';
+    if (statusCode == 403) {
+      return 'Anda tidak memiliki akses untuk melakukan tindakan ini.';
+    }
+    if (statusCode == 404) {
+      return 'Data yang Anda cari tidak ditemukan.';
+    }
+    if (statusCode == 408) {
+      return 'Waktu koneksi habis. Pastikan jaringan Anda stabil lalu coba lagi.';
+    }
+    if (statusCode == 429 || lower.contains('too many attempts')) {
+      return rateLimitFriendlyMessage;
+    }
+    if (statusCode != null && statusCode >= 500) {
+      return serverFriendlyMessage;
+    }
+
+    if (raw.isEmpty || _looksTechnical(raw)) {
+      return fallback;
+    }
+    return raw;
+  }
+
+  /// Mendeteksi string teknis yang tidak seharusnya tampil ke pengguna.
+  static bool _looksTechnical(String text) {
+    final lower = text.toLowerCase();
+    return lower == 'server error' ||
+        lower.startsWith('error ') ||
+        lower.contains('exception') ||
+        lower.contains('sqlstate') ||
+        lower.contains('stack trace') ||
+        lower.contains('socket') ||
+        lower.contains('connection refused') ||
+        lower.contains('failed host lookup') ||
+        lower.contains('errno') ||
+        lower.contains('status:') ||
+        lower.contains('(500)') ||
+        lower.contains('(429)') ||
+        lower.contains('curl ');
+  }
+
+  static String getFriendlyMessage(
+    dynamic error, {
+    String fallback = defaultFriendlyMessage,
+  }) {
+    if (error is LocationException) {
+      return _looksTechnical(error.message)
+          ? 'Gagal mendeteksi lokasi GPS saat ini. Pastikan GPS aktif dan coba lagi.'
+          : error.message;
+    }
+    if (error is NetworkException ||
+        error is SocketException ||
+        error is TimeoutException) {
+      return networkFriendlyMessage;
+    }
+    if (error is FormatException) {
+      return 'Data dari server belum dapat diproses saat ini. Silakan coba lagi.';
     }
     if (error is ServerException) {
-      if (error.statusCode == 404) {
-        return 'Data pelatihan atau LPK tidak ditemukan di server.';
-      }
-      if (error.statusCode == 500) {
-        return 'Server Skilloka sedang dalam pemeliharaan. Silakan coba sesaat lagi.';
-      }
-      return error.message.isNotEmpty
-          ? error.message
-          : 'Terjadi kendala pada server (Status: ${error.statusCode ?? 'unknown'}).';
+      return friendlyHttpMessage(
+        error.statusCode,
+        rawMessage: error.message,
+        fallback: serverFriendlyMessage,
+      );
     }
     if (error is AuthException) {
       if (error.type == AuthExceptionType.tokenExpired) {
@@ -127,11 +197,31 @@ class AppExceptionHandler {
       if (error.type == AuthExceptionType.unauthorized) {
         return 'Akses ditolak. Anda tidak memiliki izin untuk tindakan ini.';
       }
-      return error.message;
+      return _looksTechnical(error.message) ? fallback : error.message;
     }
     if (error is ValidationException) {
-      return error.message;
+      return _looksTechnical(error.message)
+          ? 'Data yang dimasukkan belum sesuai. Mohon periksa kembali.'
+          : error.message;
     }
-    return error?.toString() ?? 'Terjadi kesalahan sistem yang tidak diketahui.';
+
+    final raw = (error?.toString() ?? '').replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty) return fallback;
+
+    final lower = raw.toLowerCase();
+    if (lower.contains('too many attempts') || lower.contains('429')) {
+      return rateLimitFriendlyMessage;
+    }
+    if (lower.contains('socket') ||
+        lower.contains('connection') ||
+        lower.contains('network') ||
+        lower.contains('timeout') ||
+        lower.contains('host lookup')) {
+      return networkFriendlyMessage;
+    }
+    if (_looksTechnical(raw)) {
+      return fallback;
+    }
+    return raw;
   }
 }

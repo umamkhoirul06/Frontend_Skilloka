@@ -65,7 +65,7 @@ class ServerFailure extends Failure {
         );
       default:
         return ServerFailure(
-          message: 'Terjadi kesalahan (kode: $statusCode)',
+          message: 'Terjadi kendala sementara pada layanan. Silakan coba lagi.',
           code: 'UNKNOWN',
           statusCode: statusCode,
         );

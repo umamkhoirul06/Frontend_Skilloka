@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:skilloka/core/error/exceptions.dart';
 import 'package:skilloka/core/services/api_service.dart';
 import 'package:skilloka/core/services/course_progress_service.dart';
 import 'package:skilloka/core/services/notification_service.dart';
@@ -247,6 +248,24 @@ void main() {
       await svc.markRead('test_notif_1');
       svc.dismissBanner();
       expect(svc.activeBanner, isNull);
+    });
+  });
+
+  group('AppExceptionHandler', () {
+    test('maps technical server and rate-limit errors to friendly human messages', () {
+      final err500 = AppExceptionHandler.friendlyHttpMessage(500, rawMessage: 'Server Error');
+      expect(err500, isNot(contains('500')));
+      expect(err500, isNot(contains('Server Error')));
+
+      final err429 = AppExceptionHandler.friendlyHttpMessage(429, rawMessage: 'Too Many Attempts.');
+      expect(err429, isNot(contains('429')));
+      expect(err429.toLowerCase(), isNot(contains('too many attempts')));
+
+      final rawEx = AppExceptionHandler.getFriendlyMessage(
+        Exception('SocketException: Connection refused (errno = 111)'),
+      );
+      expect(rawEx, isNot(contains('SocketException')));
+      expect(rawEx, isNot(contains('Exception:')));
     });
   });
 }

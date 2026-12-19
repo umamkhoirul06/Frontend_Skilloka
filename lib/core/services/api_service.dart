@@ -10,7 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:dio/dio.dart';
 
 import '../config/app_config.dart';
-
+import '../error/exceptions.dart';
 import '../navigation/app_router.dart';
 
 class ApiService {
@@ -190,25 +190,22 @@ class ApiService {
               'Sesi habis. Silakan login kembali.',
         };
       } else {
-        String msg = (data is Map ? data['message'] : null)?.toString() ??
-            'Error ${response.statusCode}';
-        if (response.statusCode == 429 ||
-            msg.toLowerCase().contains('too many attempts')) {
-          msg = 'Terlalu banyak permintaan ke server (429). Tunggu beberapa detik lalu coba lagi.';
-        } else if (msg == 'Server Error') {
-          msg = 'Terjadi kendala pada server (500). Silakan coba beberapa saat lagi atau hubungi admin.';
-        }
+        final rawMsg = (data is Map ? data['message'] : null)?.toString();
+        final msg = AppExceptionHandler.friendlyHttpMessage(
+          response.statusCode,
+          rawMessage: rawMsg,
+        );
         return {
           'success': false,
           'statusCode': response.statusCode,
           'message': msg,
         };
       }
-    } catch (e) {
+    } catch (_) {
       return {
         'success': false,
-        'message':
-            'Gagal parse response: $e',
+        'statusCode': response.statusCode,
+        'message': AppExceptionHandler.friendlyHttpMessage(response.statusCode),
       };
     }
   }
@@ -240,17 +237,15 @@ class ApiService {
       );
 
       return _handleResponse(r);
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -276,17 +271,15 @@ class ApiService {
             headers: _publicHeaders, body: body);
       }
       return _handleResponse(r);
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -332,17 +325,15 @@ class ApiService {
       }
 
       return result;
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -408,7 +399,7 @@ class ApiService {
     return {
       'success': false,
       'isNetworkError': true,
-      'message': 'Koneksi gagal: $e',
+      'message': AppExceptionHandler.getFriendlyMessage(e),
     };
   }
 }
@@ -454,12 +445,16 @@ class ApiService {
       final serverMsg = respData is Map ? respData['message']?.toString() : null;
       return {
         'success': false,
-        'message': serverMsg ?? 'Gagal memperbarui profil',
+        'message': AppExceptionHandler.friendlyHttpMessage(
+          e.response?.statusCode,
+          rawMessage: serverMsg,
+          fallback: 'Gagal memperbarui profil. Silakan coba lagi.',
+        ),
       };
     } catch (e) {
       return {
         'success': false,
-        'message': 'Terjadi kesalahan sistem: $e',
+        'message': AppExceptionHandler.getFriendlyMessage(e),
       };
     }
   }
@@ -494,13 +489,16 @@ class ApiService {
       final serverMsg = respData is Map ? respData['message']?.toString() : null;
       return {
         'success': false,
-        'message': serverMsg ?? 'Gagal mengunggah foto',
+        'message': AppExceptionHandler.friendlyHttpMessage(
+          e.response?.statusCode,
+          rawMessage: serverMsg,
+          fallback: 'Gagal mengunggah foto. Silakan coba lagi.',
+        ),
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Terjadi kesalahan sistem: $e',
+        'message': AppExceptionHandler.getFriendlyMessage(e),
       };
     }
   }
@@ -550,17 +548,15 @@ class ApiService {
       );
 
       return _handleResponse(r);
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -580,8 +576,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -750,17 +745,15 @@ class ApiService {
       );
 
       return _handleResponse(r);
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -780,8 +773,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -801,8 +793,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -827,8 +818,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -848,8 +838,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -869,8 +858,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -890,8 +878,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -911,8 +898,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -936,17 +922,15 @@ class ApiService {
       );
 
       return _handleResponse(r);
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -969,17 +953,15 @@ class ApiService {
       );
 
       return _handleResponse(r);
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return {
         'success': false,
-        'message':
-            'Gagal terhubung ke server: ${e.message}',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1018,8 +1000,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1039,8 +1020,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1060,8 +1040,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1081,8 +1060,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1102,8 +1080,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1123,8 +1100,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1146,8 +1122,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1194,7 +1169,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Koneksi gagal: $e',
+        'message': AppExceptionHandler.getFriendlyMessage(e),
       };
     }
   }
@@ -1347,7 +1322,10 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Gagal melakukan simulasi pembayaran: $e',
+        'message': AppExceptionHandler.getFriendlyMessage(
+          e,
+          fallback: 'Simulasi pembayaran belum dapat diproses. Silakan coba lagi.',
+        ),
       };
     }
   }
@@ -1369,8 +1347,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1396,8 +1373,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1422,8 +1398,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1441,8 +1416,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1464,8 +1438,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1485,8 +1458,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1504,8 +1476,7 @@ class ApiService {
     } catch (e) {
       return {
         'success': false,
-        'message':
-            'Koneksi gagal: $e',
+        'message': AppExceptionHandler.networkFriendlyMessage,
       };
     }
   }
@@ -1517,7 +1488,10 @@ class ApiService {
       );
       return _handleResponse(r);
     } catch (e) {
-      return {'success': false, 'message': 'Koneksi gagal: $e'};
+      return {
+        'success': false,
+        'message': AppExceptionHandler.getFriendlyMessage(e),
+      };
     }
   }
 

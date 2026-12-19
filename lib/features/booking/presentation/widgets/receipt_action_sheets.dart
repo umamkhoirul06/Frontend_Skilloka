@@ -219,7 +219,7 @@ class _ThermalPrintSheetState extends State<_ThermalPrintSheet> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _statusBanner = 'Gagal membuka dialog cetak PDF: $e';
+          _statusBanner = 'Dialog cetak PDF belum dapat dibuka. Silakan coba lagi.';
           _statusIsError = true;
         });
       }
@@ -663,8 +663,8 @@ class _ShareReceiptSheetState extends State<_ShareReceiptSheet> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membagikan PDF: $e'),
+          const SnackBar(
+            content: Text('File PDF belum dapat dibagikan. Silakan coba lagi.'),
             backgroundColor: AppColors.error,
           ),
         );
@@ -681,8 +681,8 @@ class _ShareReceiptSheetState extends State<_ShareReceiptSheet> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membuka pratinjau PDF: $e'),
+          const SnackBar(
+            content: Text('Pratinjau PDF belum dapat dibuka. Silakan coba lagi.'),
             backgroundColor: AppColors.error,
           ),
         );
@@ -699,8 +699,8 @@ class _ShareReceiptSheetState extends State<_ShareReceiptSheet> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membagikan teks: $e'),
+          const SnackBar(
+            content: Text('Teks struk belum dapat dibagikan. Silakan coba lagi.'),
             backgroundColor: AppColors.error,
           ),
         );

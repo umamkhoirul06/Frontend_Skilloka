@@ -205,14 +205,14 @@ class ThermalPrinterService {
         bluetoothEnabled: true,
         devices: devices,
       );
-    } catch (e) {
-      return ThermalPrinterScanResult(
+    } catch (_) {
+      return const ThermalPrinterScanResult(
         supported: true,
         permissionGranted: true,
         permanentlyDenied: false,
         bluetoothEnabled: true,
-        devices: const [],
-        errorMessage: 'Gagal membaca daftar perangkat Bluetooth: $e',
+        devices: [],
+        errorMessage: 'Tidak dapat membaca daftar perangkat Bluetooth. Pastikan Bluetooth aktif lalu coba lagi.',
       );
     }
   }
@@ -347,10 +347,10 @@ class ThermalPrinterService {
         success: false,
         message: 'Printer terputus saat mengirim data. Silakan hubungkan ulang.',
       );
-    } catch (e) {
-      return ThermalPrintResult(
+    } catch (_) {
+      return const ThermalPrintResult(
         success: false,
-        message: 'Gagal mencetak ke printer thermal: $e',
+        message: 'Proses cetak belum berhasil. Pastikan printer terhubung dan coba lagi.',
       );
     }
   }
@@ -380,10 +380,10 @@ class ThermalPrinterService {
             ? 'Tes cetak (${width.title}) berhasil dikirim ke printer.'
             : 'Gagal mengirim tes cetak ke printer.',
       );
-    } catch (e) {
-      return ThermalPrintResult(
+    } catch (_) {
+      return const ThermalPrintResult(
         success: false,
-        message: 'Gagal tes cetak: $e',
+        message: 'Tes cetak belum berhasil. Periksa koneksi printer lalu coba lagi.',
       );
     }
   }
