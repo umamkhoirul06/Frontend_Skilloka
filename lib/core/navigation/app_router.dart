@@ -301,9 +301,17 @@ class AppRouter {
         path: pendingBooking,
         pageBuilder: (context, state) {
           final bookingId = state.pathParameters['bookingId']!;
+          final extra = state.extra is Map<String, dynamic>
+              ? state.extra as Map<String, dynamic>
+              : null;
           return CustomTransitionPage(
             key: state.pageKey,
-            child: PendingBookingScreen(bookingId: bookingId),
+            child: PendingBookingScreen(
+              bookingId: bookingId,
+              initialSnapUrl: extra?['snapUrl']?.toString(),
+              initialSnapToken: extra?['snapToken']?.toString(),
+              initialError: extra?['initialError']?.toString(),
+            ),
             transitionsBuilder: _slideRightTransition,
           );
         },

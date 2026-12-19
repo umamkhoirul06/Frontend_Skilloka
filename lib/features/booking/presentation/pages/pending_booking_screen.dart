@@ -9,14 +9,23 @@ import '../../../../core/navigation/app_router.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/notification_service.dart';
-import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../../core/widgets/atoms/animated_button.dart';
 
 /// Halaman Menunggu Pembayaran & Approval — PRD Section 25 & Midtrans Integration
 class PendingBookingScreen extends StatefulWidget {
   final String bookingId;
-  const PendingBookingScreen({super.key, required this.bookingId});
+  final String? initialSnapUrl;
+  final String? initialSnapToken;
+  final String? initialError;
+
+  const PendingBookingScreen({
+    super.key,
+    required this.bookingId,
+    this.initialSnapUrl,
+    this.initialSnapToken,
+    this.initialError,
+  });
 
   @override
   State<PendingBookingScreen> createState() => _PendingBookingScreenState();
@@ -27,27 +36,65 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
   bool _isCancelled = false;
   bool _isPaying = false;
   bool _isSimulating = false;
+  bool _isChecking = false;
   String _statusLabel = 'Menunggu pembayaran kursus via Midtrans.';
   Map<String, dynamic>? _bookingData;
-  Timer? _timer;
+  String? _cachedSnapUrl;
+  String? _cachedSnapToken;
+  Timer? _pollTimer;
   int _pollCount = 0;
-  static const int _maxPolls = 60; // max 5 menit polling (5s * 60)
+  int _rateLimitStreak = 0;
+  static const int _maxPolls = 60; // max ~5 menit polling
+  static const int _basePollSeconds = 5;
 
   final ApiService _apiService = ApiService();
 
   @override
   void initState() {
     super.initState();
-    // Langsung cek status saat layar pertama dibuka
+    _cachedSnapToken = widget.initialSnapToken;
+    _cachedSnapUrl = ApiService.resolveMidtransCheckoutUrl(
+      redirectUrl: widget.initialSnapUrl,
+      snapToken: widget.initialSnapToken,
+    );
+
+    if (widget.initialError != null &&
+        widget.initialError!.isNotEmpty &&
+        _cachedSnapUrl == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(widget.initialError!),
+            backgroundColor: AppColors.error,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      });
+    }
+
     _checkStatus();
-    // Kemudian polling otomatis tiap 4 detik
-    _timer = Timer.periodic(const Duration(seconds: 4), (_) => _checkStatus());
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _pollTimer?.cancel();
     super.dispose();
+  }
+
+  void _scheduleNextPoll([int? delaySeconds]) {
+    _pollTimer?.cancel();
+    if (!mounted || _isApproved || _isCancelled || _pollCount >= _maxPolls) {
+      return;
+    }
+    final interval = delaySeconds ?? _basePollSeconds;
+    _pollTimer = Timer(Duration(seconds: interval), _checkStatus);
+  }
+
+  int _backoffSeconds() {
+    // 15s -> 30s -> 60s saat server mengembalikan 429 Too Many Attempts
+    final exponent = (_rateLimitStreak - 1).clamp(0, 2);
+    return 15 * (1 << exponent);
   }
 
   /// Membuka popup / in-app browser Midtrans Snap Checkout
@@ -57,63 +104,34 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
     setState(() => _isPaying = true);
 
     try {
-      String? snapToken;
-      String? redirectUrl;
-      String? serverErrorMsg;
-
-      // 1. Coba inisiasi via endpoint standar PRD /bookings/{id}/payment
-      try {
-        final payResult = await _apiService.createBookingPayment(
-          bookingId: widget.bookingId,
-          paymentMethod: 'midtrans',
-        );
-
-        if (payResult['success'] == true) {
-          final payData = payResult['data'] is Map ? payResult['data'] : {};
-          snapToken = payData['snap_token']?.toString() ??
-              payData['data']?['snap_token']?.toString();
-          redirectUrl = payData['redirect_url']?.toString() ??
-              payData['data']?['redirect_url']?.toString();
-        } else {
-          serverErrorMsg = payResult['message']?.toString();
-        }
-      } catch (e) {
-        serverErrorMsg = e.toString();
-        debugPrint("Error createBookingPayment: $e");
-      }
-
-      // 2. Fallback via endpoint /payment/create-transaction
-      if (snapToken == null && redirectUrl == null) {
-        try {
-          final response = await sl<ApiClient>().post(
-            '/payment/create-transaction',
-            data: {'order_id': widget.bookingId},
-          );
-          final rawResp = response.data;
-          if (rawResp is Map) {
-            final nested = rawResp['data'] is Map ? rawResp['data'] as Map : rawResp;
-            snapToken = (nested['snap_token'] ?? rawResp['snap_token'])?.toString();
-            redirectUrl = (nested['redirect_url'] ?? rawResp['redirect_url'])?.toString();
-          }
-        } catch (e) {
-          debugPrint("Error fallback create-transaction: $e");
-        }
-      }
-
-      // 3. Format URL Snap Midtrans (Sandbox)
-      if ((redirectUrl == null || redirectUrl.isEmpty) &&
-          snapToken != null &&
-          snapToken.isNotEmpty) {
-        redirectUrl = AppConfig.getMidtransSnapUrl(snapToken);
-      }
+      String? redirectUrl = _cachedSnapUrl;
 
       if (redirectUrl == null || redirectUrl.isEmpty) {
-        throw Exception(serverErrorMsg ?? 'Token atau tautan pembayaran tidak diterima dari server.');
+        final payInit = await _apiService.initiateMidtransPayment(
+          bookingId: widget.bookingId,
+          cachedData: _bookingData,
+        );
+
+        if (payInit.statusCode == 429) {
+          _rateLimitStreak++;
+          _scheduleNextPoll(_backoffSeconds());
+        }
+
+        if (payInit.redirectUrl == null || payInit.redirectUrl!.isEmpty) {
+          throw Exception(
+            payInit.errorMessage ??
+                'Token atau tautan pembayaran tidak diterima dari server.',
+          );
+        }
+
+        redirectUrl = payInit.redirectUrl;
+        _cachedSnapUrl = redirectUrl;
+        _cachedSnapToken = payInit.snapToken ?? _cachedSnapToken;
       }
 
-      final checkoutUri = Uri.parse(redirectUrl);
+      final checkoutUri = Uri.parse(redirectUrl!);
 
-      // 4. Buka dengan inAppBrowserView (Chrome Custom Tabs) agar pengalaman mulus di dalam app
+      // Buka dengan inAppBrowserView (Chrome Custom Tabs) agar pengalaman mulus di dalam app
       bool opened = false;
       try {
         opened = await launchUrl(
@@ -140,13 +158,14 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
         );
       }
 
-      // Cek status segera setelah user kembali
-      Future.delayed(const Duration(seconds: 2), _checkStatus);
+      // Cek status singkat setelah user kembali dari checkout
+      _scheduleNextPoll(3);
     } catch (e) {
       if (!mounted) return;
+      final cleanError = e.toString().replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Gagal membuka pembayaran: $e'),
+          content: Text('Gagal membuka pembayaran: $cleanError'),
           backgroundColor: AppColors.error,
           behavior: SnackBarBehavior.floating,
         ),
@@ -158,24 +177,62 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
 
   /// Cek status booking secara real-time ke backend Laravel
   Future<void> _checkStatus() async {
-    if (_pollCount >= _maxPolls) {
-      _timer?.cancel();
+    if (_isChecking || _isApproved || _isCancelled || _pollCount >= _maxPolls) {
       return;
     }
+    _isChecking = true;
     _pollCount++;
 
     try {
       final response = await sl<ApiClient>().get('/bookings/${widget.bookingId}');
 
+      if (!mounted) return;
+
+      if (response.statusCode == 429) {
+        _rateLimitStreak++;
+        setState(() {
+          _statusLabel =
+              'Server sedang membatasi permintaan sementara. Menunggu sebelum memeriksa ulang...';
+        });
+        _scheduleNextPoll(_backoffSeconds());
+        return;
+      }
+
       if (response.statusCode == 200 && response.data is Map) {
+        _rateLimitStreak = 0;
         final rawMap = Map<String, dynamic>.from(response.data as Map);
         final data = rawMap['data'] is Map
             ? Map<String, dynamic>.from(rawMap['data'] as Map)
             : rawMap;
-        final status = (data['status']?.toString() ?? 'pending').toLowerCase();
-        final payStatus = (data['payment_status']?.toString() ?? '').toLowerCase();
 
-        if (!mounted) return;
+        // Cache snap_token / redirect_url jika tersedia dari detail booking
+        final checkout = ApiService.extractMidtransCheckout(rawMap);
+        final resolvedUrl = ApiService.resolveMidtransCheckoutUrl(
+          redirectUrl: checkout.redirectUrl,
+          snapToken: checkout.snapToken,
+        );
+        if (resolvedUrl != null && resolvedUrl.isNotEmpty) {
+          _cachedSnapUrl ??= resolvedUrl;
+          _cachedSnapToken ??= checkout.snapToken;
+        }
+
+        final status = (data['status']?.toString() ?? 'pending').toLowerCase().trim();
+        final payStatus =
+            (data['payment_status']?.toString() ?? '').toLowerCase().trim();
+        final payMethod =
+            (data['payment_method']?.toString() ?? '').toLowerCase().trim();
+
+        const unpaidTokens = {
+          'pending',
+          'unpaid',
+          'waiting',
+          'waiting_payment',
+          'pending_payment',
+          'menunggu',
+          'menunggu_pembayaran',
+          'belum_bayar',
+          'belum_dibayar',
+        };
 
         // Status sukses / lunas / terkonfirmasi
         const approvedTokens = {
@@ -191,8 +248,11 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
           'capture',
           'success',
         };
-        final isApproved = approvedTokens.contains(status) ||
-            approvedTokens.contains(payStatus);
+        final isUnpaidMidtrans =
+            payMethod == 'midtrans' && unpaidTokens.contains(payStatus);
+        final isApproved = !isUnpaidMidtrans &&
+            (approvedTokens.contains(status) ||
+                approvedTokens.contains(payStatus));
 
         // Status dibatalkan / gagal
         final isCancelled = [
@@ -207,7 +267,7 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
         ].contains(status);
 
         if (isApproved) {
-          _timer?.cancel();
+          _pollTimer?.cancel();
           setState(() {
             _isApproved = true;
             _bookingData = data;
@@ -235,11 +295,12 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
           }
           return;
         } else if (isCancelled) {
-          _timer?.cancel();
+          _pollTimer?.cancel();
           setState(() {
             _isCancelled = true;
             _bookingData = data;
           });
+          return;
         } else {
           setState(() {
             _bookingData = data;
@@ -251,8 +312,18 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
           });
         }
       }
+      _scheduleNextPoll();
     } catch (e) {
       debugPrint("Polling error: $e");
+      if (e.toString().toLowerCase().contains('too many attempts') ||
+          e.toString().contains('429')) {
+        _rateLimitStreak++;
+        _scheduleNextPoll(_backoffSeconds());
+      } else {
+        _scheduleNextPoll();
+      }
+    } finally {
+      _isChecking = false;
     }
   }
 
@@ -436,7 +507,7 @@ class _PendingBookingScreenState extends State<PendingBookingScreen> {
 
         // Info polling & tombol cek manual
         Text(
-          'Halaman ini akan otomatis diperbarui setiap 4 detik.',
+          'Halaman ini akan otomatis diperbarui setiap 5 detik.',
           style: AppTypography.bodySmall.copyWith(color: AppColors.textTertiary),
           textAlign: TextAlign.center,
         ),

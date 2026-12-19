@@ -10,7 +10,6 @@ import '../../../../core/widgets/atoms/animated_button.dart';
 import '../../../../core/widgets/atoms/input_field.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/api_service.dart';
-import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injection_container.dart';
 import '../../../course/data/models/course_model.dart';
 
@@ -236,7 +235,12 @@ class _BookingScreenState extends State<BookingScreen> {
       final response = await apiClient.post('/bookings', data: payload);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final responseData = response.data['data'] ?? response.data;
+        final rawResp = response.data is Map
+            ? Map<String, dynamic>.from(response.data as Map)
+            : <String, dynamic>{};
+        final responseData = rawResp['data'] is Map
+            ? Map<String, dynamic>.from(rawResp['data'] as Map)
+            : rawResp;
         final bookingId = responseData['booking_id']?.toString() ??
             responseData['id']?.toString() ??
             '';
@@ -245,72 +249,41 @@ class _BookingScreenState extends State<BookingScreen> {
           throw Exception('Gagal mendapatkan nomor referensi booking dari server.');
         }
 
-        // 3. Inisiasi Pembayaran Midtrans Snap
-        String? snapUrl;
-        try {
-          final payResult = await _apiService.createBookingPayment(
-            bookingId: bookingId,
-            paymentMethod: 'midtrans',
-          );
-
-          if (payResult['success'] == true) {
-            final payData = payResult['data'] is Map ? payResult['data'] : {};
-            final snapToken = payData['snap_token']?.toString() ??
-                payData['data']?['snap_token']?.toString();
-            final redirectUrl = payData['redirect_url']?.toString() ??
-                payData['data']?['redirect_url']?.toString();
-
-            if (redirectUrl != null && redirectUrl.isNotEmpty) {
-              snapUrl = redirectUrl;
-            } else if (snapToken != null && snapToken.isNotEmpty) {
-              snapUrl = AppConfig.getMidtransSnapUrl(snapToken);
-            }
-          }
-        } catch (payErr) {
-          debugPrint("Gagal inisiasi Midtrans createBookingPayment: $payErr");
-        }
-
-        // Fallback langsung ke /payment/create-transaction jika belum dapat URL
-        if (snapUrl == null || snapUrl.isEmpty) {
-          try {
-            final payRes = await apiClient.post('/payment/create-transaction', data: {
-              'order_id': bookingId,
-            });
-            if (payRes.statusCode == 200) {
-              final pData = payRes.data is Map ? payRes.data : {};
-              final sToken = pData['snap_token']?.toString();
-              final rUrl = pData['redirect_url']?.toString();
-              if (rUrl != null && rUrl.isNotEmpty) {
-                snapUrl = rUrl;
-              } else if (sToken != null && sToken.isNotEmpty) {
-                snapUrl = AppConfig.getMidtransSnapUrl(sToken);
-              }
-            }
-          } catch (e) {
-            debugPrint("Fallback create-transaction error: $e");
-          }
-        }
+        // 3. Inisiasi Pembayaran Midtrans Snap (reuse dari response booking bila sudah ada)
+        final payInit = await _apiService.initiateMidtransPayment(
+          bookingId: bookingId,
+          cachedData: rawResp,
+        );
+        final snapUrl = payInit.redirectUrl;
 
         // 4. Buka Midtrans Snap Checkout jika URL tersedia
         if (snapUrl != null && snapUrl.isNotEmpty) {
+          final uri = Uri.parse(snapUrl);
           try {
-            final uri = Uri.parse(snapUrl);
             await launchUrl(
               uri,
-              mode: LaunchMode.inAppBrowserView, // In-app browser / Chrome Custom Tabs
+              mode: LaunchMode.inAppBrowserView,
             );
           } catch (_) {
-            // Fallback external browser
             await launchUrl(
-              Uri.parse(snapUrl),
+              uri,
               mode: LaunchMode.externalApplication,
             );
           }
         }
 
         if (mounted) {
-          // Bawa user ke halaman PendingBookingScreen untuk memantau status pembayaran
-          context.push(AppRouter.pendingBookingPath(bookingId));
+          // Bawa user ke halaman PendingBookingScreen beserta token/URL yang sudah didapat
+          context.push(
+            AppRouter.pendingBookingPath(bookingId),
+            extra: {
+              if (snapUrl != null && snapUrl.isNotEmpty) 'snapUrl': snapUrl,
+              if (payInit.snapToken != null && payInit.snapToken!.isNotEmpty)
+                'snapToken': payInit.snapToken,
+              if (snapUrl == null && payInit.errorMessage != null)
+                'initialError': payInit.errorMessage,
+            },
+          );
         }
       } else {
         _showError('Gagal memproses pendaftaran. Silakan periksa kembali data Anda.');

@@ -40,7 +40,12 @@ class CourseEnrollmentUtils {
   }
 
   static String extractBookingId(Map<String, dynamic> item) {
-    final id = item['booking_id'] ?? item['id'];
+    final nestedBooking =
+        item['booking'] is Map ? item['booking'] as Map : null;
+    final id = item['booking_id'] ??
+        item['latest_booking_id'] ??
+        nestedBooking?['id'] ??
+        item['id'];
     return id?.toString().trim() ?? '';
   }
 
@@ -70,11 +75,99 @@ class CourseEnrollmentUtils {
         .toString();
   }
 
+  static const Set<String> _unpaidTokens = {
+    'pending',
+    'unpaid',
+    'waiting',
+    'waiting_payment',
+    'pending_payment',
+    'menunggu',
+    'menunggu_pembayaran',
+    'belum_bayar',
+    'belum_dibayar',
+    'initiated',
+    'created',
+    'challenge',
+  };
+
+  static const Set<String> _paidTokens = {
+    'paid',
+    'lunas',
+    'settlement',
+    'capture',
+    'success',
+  };
+
+  static const Set<String> _adminConfirmedTokens = {
+    'confirmed',
+    'approved',
+    'disetujui',
+    'dikonfirmasi',
+  };
+
+  static const Set<String> _cancelledTokens = {
+    'cancelled',
+    'canceled',
+    'rejected',
+    'dibatalkan',
+    'ditolak',
+    'expired',
+    'expire',
+    'deny',
+  };
+
+  static const Set<String> _activeTokens = {
+    'ongoing',
+    'confirmed',
+    'approved',
+    'paid',
+    'lunas',
+    'berjalan',
+    'active',
+    'disetujui',
+    'dikonfirmasi',
+    'settlement',
+    'capture',
+    'success',
+    'sedang_belajar',
+  };
+
+  static String _normalizedField(dynamic value) =>
+      (value ?? '').toString().toLowerCase().trim();
+
+  static bool? _parseOptionalBool(dynamic value) {
+    if (value is bool) return value;
+    final str = _normalizedField(value);
+    if (str == 'true' || str == '1') return true;
+    if (str == 'false' || str == '0') return false;
+    return null;
+  }
+
+  /// Classifies an enrollment/booking record into UI tabs while preventing
+  /// unpaid Midtrans or pending bookings from entering [EnrollmentBucket.ongoing].
   static EnrollmentBucket classifyStatus(Map<String, dynamic> item) {
-    final s = (item['status'] ?? '').toString().toLowerCase().trim();
-    final bs = (item['booking_status'] ?? '').toString().toLowerCase().trim();
-    final sb = (item['status_belajar'] ?? '').toString().toLowerCase().trim();
-    final ps = (item['payment_status'] ?? '').toString().toLowerCase().trim();
+    final nestedBooking =
+        item['booking'] is Map ? item['booking'] as Map : null;
+    final nestedPayment =
+        item['payment'] is Map ? item['payment'] as Map : null;
+
+    final s = _normalizedField(item['status']);
+    final bs = _normalizedField(
+      item['booking_status'] ?? nestedBooking?['status'],
+    );
+    final sb = _normalizedField(item['status_belajar']);
+    final ps = _normalizedField(
+      item['payment_status'] ??
+          nestedPayment?['status'] ??
+          nestedBooking?['payment_status'],
+    );
+    final pm = _normalizedField(
+      item['payment_method'] ??
+          nestedPayment?['payment_method'] ??
+          nestedPayment?['method'] ??
+          nestedBooking?['payment_method'],
+    );
+    final explicitIsPaid = _parseOptionalBool(item['is_paid'] ?? item['paid']);
 
     if (s == 'completed' ||
         s == 'selesai' ||
@@ -83,37 +176,35 @@ class CourseEnrollmentUtils {
       return EnrollmentBucket.completed;
     }
 
-    if (s == 'cancelled' ||
-        s == 'canceled' ||
-        s == 'rejected' ||
-        s == 'dibatalkan' ||
-        s == 'ditolak' ||
-        s == 'expired' ||
-        s == 'expire' ||
-        bs == 'cancelled' ||
-        bs == 'rejected') {
+    if (_cancelledTokens.contains(s) || _cancelledTokens.contains(bs)) {
       return EnrollmentBucket.cancelled;
     }
 
-    const activeTokens = {
-      'ongoing',
-      'confirmed',
-      'approved',
-      'paid',
-      'lunas',
-      'berjalan',
-      'active',
-      'disetujui',
-      'dikonfirmasi',
-      'settlement',
-      'capture',
-      'success',
-      'sedang_belajar',
-    };
+    final hasPaidSignal = _paidTokens.contains(ps) || _paidTokens.contains(s);
+    if (explicitIsPaid == false && !hasPaidSignal) {
+      return EnrollmentBucket.upcoming;
+    }
 
-    if (activeTokens.contains(s) ||
-        activeTokens.contains(bs) ||
-        activeTokens.contains(ps) ||
+    // Midtrans requires confirmed payment settlement before becoming ongoing.
+    // Manual/DOKU bookings confirmed by LPK admin remain allowed via _adminConfirmedTokens.
+    if (pm == 'midtrans' && _unpaidTokens.contains(ps)) {
+      return EnrollmentBucket.upcoming;
+    }
+
+    final isPendingBooking = _unpaidTokens.contains(bs) && !_paidTokens.contains(ps);
+    if (isPendingBooking && !_adminConfirmedTokens.contains(s)) {
+      return EnrollmentBucket.upcoming;
+    }
+
+    if (_unpaidTokens.contains(ps) &&
+        !_adminConfirmedTokens.contains(s) &&
+        !_paidTokens.contains(s)) {
+      return EnrollmentBucket.upcoming;
+    }
+
+    if (_activeTokens.contains(s) ||
+        _activeTokens.contains(bs) ||
+        _activeTokens.contains(ps) ||
         sb == 'sedang_belajar') {
       return EnrollmentBucket.ongoing;
     }

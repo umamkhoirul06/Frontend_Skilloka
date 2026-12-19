@@ -190,12 +190,17 @@ class ApiService {
               'Sesi habis. Silakan login kembali.',
         };
       } else {
-        String msg = (data is Map ? data['message'] : null) ?? 'Error ${response.statusCode}';
-        if (msg == 'Server Error') {
+        String msg = (data is Map ? data['message'] : null)?.toString() ??
+            'Error ${response.statusCode}';
+        if (response.statusCode == 429 ||
+            msg.toLowerCase().contains('too many attempts')) {
+          msg = 'Terlalu banyak permintaan ke server (429). Tunggu beberapa detik lalu coba lagi.';
+        } else if (msg == 'Server Error') {
           msg = 'Terjadi kendala pada server (500). Silakan coba beberapa saat lagi atau hubungi admin.';
         }
         return {
           'success': false,
+          'statusCode': response.statusCode,
           'message': msg,
         };
       }
@@ -1154,34 +1159,165 @@ class ApiService {
     try {
       final headers = await _authHeaders();
       // 1. Coba endpoint standar PRD & REST: /bookings/{id}/payment
-      var r = await http.post(
-        Uri.parse('$baseUrl/bookings/$bookingId/payment'),
-        headers: headers,
-        body: jsonEncode({
-          'payment_method': paymentMethod,
-        }),
-      );
+      var r = await http
+          .post(
+            Uri.parse('$baseUrl/bookings/$bookingId/payment'),
+            headers: headers,
+            body: jsonEncode({
+              'payment_method': paymentMethod,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
 
-      // 2. Fallback jika backend memakai route alternatif /payment/create-transaction
+      // 2. Fallback hanya jika route utama tidak tersedia (404/405)
       if (r.statusCode == 404 || r.statusCode == 405) {
-        r = await http.post(
-          Uri.parse('$baseUrl/payment/create-transaction'),
-          headers: headers,
-          body: jsonEncode({
-            'order_id': bookingId,
-            'booking_id': bookingId,
-            'payment_method': paymentMethod,
-          }),
-        );
+        r = await http
+            .post(
+              Uri.parse('$baseUrl/payment/create-transaction'),
+              headers: headers,
+              body: jsonEncode({
+                'order_id': bookingId,
+                'booking_id': bookingId,
+                'payment_method': paymentMethod,
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
       }
 
       return _handleResponse(r);
+    } on TimeoutException {
+      return {
+        'success': false,
+        'statusCode': 408,
+        'message': 'Koneksi ke server Midtrans timeout. Silakan coba lagi.',
+      };
     } catch (e) {
       return {
         'success': false,
         'message': 'Koneksi gagal: $e',
       };
     }
+  }
+
+  /// Mengekstrak snap_token dan redirect_url dari berbagai bentuk payload backend.
+  static ({String? snapToken, String? redirectUrl}) extractMidtransCheckout(
+    dynamic raw,
+  ) {
+    if (raw is! Map) return (snapToken: null, redirectUrl: null);
+
+    final candidates = <Map>[
+      raw,
+      if (raw['data'] is Map) raw['data'] as Map,
+      if (raw['payment'] is Map) raw['payment'] as Map,
+      if (raw['data'] is Map && raw['data']['payment'] is Map)
+        raw['data']['payment'] as Map,
+    ];
+
+    String? snapToken;
+    String? redirectUrl;
+
+    for (final map in candidates) {
+      snapToken ??= _firstNonEmptyString([
+        map['snap_token'],
+        map['midtrans_snap_token'],
+        map['token'],
+      ]);
+      redirectUrl ??= _firstNonEmptyString([
+        map['redirect_url'],
+        map['midtrans_redirect_url'],
+        map['payment_url'],
+        map['checkout_url'],
+      ]);
+    }
+
+    return (snapToken: snapToken, redirectUrl: redirectUrl);
+  }
+
+  static String? _firstNonEmptyString(List<dynamic> values) {
+    for (final v in values) {
+      final str = v?.toString().trim() ?? '';
+      if (str.isNotEmpty && str.toLowerCase() != 'null') {
+        return str;
+      }
+    }
+    return null;
+  }
+
+  /// Menentukan URL Snap Midtrans final (menggunakan URL sandbox saat mode sandbox).
+  static String? resolveMidtransCheckoutUrl({
+    String? redirectUrl,
+    String? snapToken,
+  }) {
+    if (redirectUrl != null &&
+        redirectUrl.isNotEmpty &&
+        (redirectUrl.startsWith('http://') ||
+            redirectUrl.startsWith('https://'))) {
+      return redirectUrl;
+    }
+    if (snapToken != null && snapToken.isNotEmpty) {
+      return AppConfig.getMidtransSnapUrl(snapToken);
+    }
+    return null;
+  }
+
+  /// Menginisiasi atau menggunakan ulang sesi checkout Midtrans tanpa request ganda.
+  Future<
+      ({
+        String? redirectUrl,
+        String? snapToken,
+        String? errorMessage,
+        int? statusCode,
+      })> initiateMidtransPayment({
+    required String bookingId,
+    Map<String, dynamic>? cachedData,
+  }) async {
+    final cached = extractMidtransCheckout(cachedData);
+    final cachedUrl = resolveMidtransCheckoutUrl(
+      redirectUrl: cached.redirectUrl,
+      snapToken: cached.snapToken,
+    );
+    if (cachedUrl != null) {
+      return (
+        redirectUrl: cachedUrl,
+        snapToken: cached.snapToken,
+        errorMessage: null,
+        statusCode: 200,
+      );
+    }
+
+    final payResult = await createBookingPayment(
+      bookingId: bookingId,
+      paymentMethod: 'midtrans',
+    );
+
+    if (payResult['success'] == true) {
+      final extracted = extractMidtransCheckout(payResult['data']);
+      final resolvedUrl = resolveMidtransCheckoutUrl(
+        redirectUrl: extracted.redirectUrl,
+        snapToken: extracted.snapToken,
+      );
+      if (resolvedUrl != null) {
+        return (
+          redirectUrl: resolvedUrl,
+          snapToken: extracted.snapToken,
+          errorMessage: null,
+          statusCode: 200,
+        );
+      }
+      return (
+        redirectUrl: null,
+        snapToken: null,
+        errorMessage: 'Token atau tautan pembayaran tidak diterima dari server.',
+        statusCode: 200,
+      );
+    }
+
+    return (
+      redirectUrl: null,
+      snapToken: null,
+      errorMessage: payResult['message']?.toString(),
+      statusCode: payResult['statusCode'] as int?,
+    );
   }
 
   /// Simulasi Pembayaran Sukses untuk Demo / Expo

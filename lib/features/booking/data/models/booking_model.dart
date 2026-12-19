@@ -47,6 +47,7 @@ class BookingModel {
   final String code;
   final String status;
   final String? paymentStatus;
+  final String? paymentMethod;
   final double amount;
   final String? expiresAt;
   final String? createdAt;
@@ -57,6 +58,7 @@ class BookingModel {
     required this.code,
     required this.status,
     this.paymentStatus,
+    this.paymentMethod,
     required this.amount,
     this.expiresAt,
     this.createdAt,
@@ -68,12 +70,23 @@ class BookingModel {
     final parsedAmount = rawAmount is num
         ? rawAmount.toDouble()
         : (double.tryParse(rawAmount.toString()) ?? 0.0);
+    final nestedPayment =
+        json['payment'] is Map ? json['payment'] as Map : null;
 
     return BookingModel(
       id: json['id']?.toString() ?? '',
       code: json['code']?.toString() ?? json['id']?.toString() ?? '',
       status: (json['status']?.toString() ?? 'pending').toLowerCase().trim(),
-      paymentStatus: json['payment_status']?.toString().toLowerCase().trim(),
+      paymentStatus: (json['payment_status'] ?? nestedPayment?['status'])
+          ?.toString()
+          .toLowerCase()
+          .trim(),
+      paymentMethod: (json['payment_method'] ??
+              nestedPayment?['payment_method'] ??
+              nestedPayment?['method'])
+          ?.toString()
+          .toLowerCase()
+          .trim(),
       amount: parsedAmount,
       expiresAt: json['expires_at']?.toString(),
       createdAt: json['created_at']?.toString(),
@@ -97,6 +110,21 @@ class BookingModel {
     'ongoing',
   };
 
+  static const _unpaidTokens = {
+    'pending',
+    'unpaid',
+    'waiting',
+    'waiting_payment',
+    'pending_payment',
+    'menunggu',
+    'menunggu_pembayaran',
+    'belum_bayar',
+    'belum_dibayar',
+    'initiated',
+    'created',
+    'challenge',
+  };
+
   static const _cancelledTokens = {
     'cancelled',
     'canceled',
@@ -110,11 +138,17 @@ class BookingModel {
 
   bool get isCompleted => status == 'completed' || status == 'selesai';
   bool get isCancelled => _cancelledTokens.contains(status);
-  bool get isConfirmed =>
-      !isCancelled &&
-      !isCompleted &&
-      (_confirmedTokens.contains(status) ||
-          (paymentStatus != null && _confirmedTokens.contains(paymentStatus)));
+  bool get isConfirmed {
+    if (isCancelled || isCompleted) return false;
+    if (paymentMethod == 'midtrans' &&
+        paymentStatus != null &&
+        _unpaidTokens.contains(paymentStatus)) {
+      return false;
+    }
+    return _confirmedTokens.contains(status) ||
+        (paymentStatus != null && _confirmedTokens.contains(paymentStatus));
+  }
+
   bool get isPending => !isCancelled && !isCompleted && !isConfirmed;
 
   String get statusLabel {

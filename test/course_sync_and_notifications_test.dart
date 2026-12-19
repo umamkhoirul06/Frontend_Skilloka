@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:skilloka/core/services/api_service.dart';
 import 'package:skilloka/core/services/course_progress_service.dart';
 import 'package:skilloka/core/services/notification_service.dart';
 import 'package:skilloka/features/booking/data/models/booking_model.dart';
@@ -81,6 +82,48 @@ void main() {
         EnrollmentBucket.cancelled,
       );
     });
+
+    test('keeps unpaid Midtrans or pending bookings in upcoming instead of ongoing', () {
+      expect(
+        CourseEnrollmentUtils.classifyStatus({
+          'status': 'active',
+          'payment_method': 'midtrans',
+          'payment_status': 'pending',
+        }),
+        EnrollmentBucket.upcoming,
+      );
+      expect(
+        CourseEnrollmentUtils.classifyStatus({
+          'status': 'confirmed',
+          'payment_method': 'midtrans',
+          'payment_status': 'unpaid',
+        }),
+        EnrollmentBucket.upcoming,
+      );
+      expect(
+        CourseEnrollmentUtils.classifyStatus({
+          'status': 'ongoing',
+          'booking_status': 'pending',
+        }),
+        EnrollmentBucket.upcoming,
+      );
+      expect(
+        CourseEnrollmentUtils.classifyStatus({
+          'status': 'ongoing',
+          'is_paid': false,
+        }),
+        EnrollmentBucket.upcoming,
+      );
+      // Admin LPK manual ACC for DOKU remains ongoing
+      expect(
+        CourseEnrollmentUtils.classifyStatus({
+          'status': 'confirmed',
+          'payment_method': 'doku',
+          'payment_status': 'pending',
+        }),
+        EnrollmentBucket.ongoing,
+      );
+    });
   });
 
   group('CourseProgressService', () {
@@ -152,6 +195,35 @@ void main() {
       expect(model.amount, 1500000.0);
       expect(model.isConfirmed, isTrue);
       expect(model.isPending, isFalse);
+    });
+
+    test('treats unpaid midtrans booking as pending and extracts sandbox checkout url', () {
+      final model = BookingModel.fromJson({
+        'id': 9,
+        'code': 'BKG-9',
+        'status': 'active',
+        'payment_method': 'midtrans',
+        'payment_status': 'pending',
+        'amount': 250000,
+      });
+      expect(model.isPending, isTrue);
+      expect(model.isConfirmed, isFalse);
+
+      final extracted = ApiService.extractMidtransCheckout({
+        'data': {
+          'payment': {
+            'snap_token': 'abc-123-sandbox',
+          },
+        },
+      });
+      expect(extracted.snapToken, 'abc-123-sandbox');
+      expect(
+        ApiService.resolveMidtransCheckoutUrl(
+          redirectUrl: extracted.redirectUrl,
+          snapToken: extracted.snapToken,
+        ),
+        'https://app.sandbox.midtrans.com/snap/v2/vtweb/abc-123-sandbox',
+      );
     });
 
     test('tracks unread count, banner display, and persisted preferences', () async {
